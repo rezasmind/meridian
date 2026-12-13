@@ -40,6 +40,16 @@ pub fn app() -> Element {
     rsx! {
         style { {include_str!("../assets/style.css")} }
         div { dangerous_inner_html: include_str!("../assets/icons.svg") }
+        if cfg!(target_os = "macos") {
+            div {
+                class:"window-grip", aria_hidden:"true",
+                onmousedown: move |event| {
+                    if event.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
+                        dioxus::desktop::window().drag();
+                    }
+                },
+            }
+        }
         if s.busy && s.settings.zone.is_empty() {
             div { class:"loading", role:"status", Icon { name:"compass" } "Reading device settings…" }
         } else if s.setup || s.configuring {

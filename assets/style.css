@@ -141,4 +141,14 @@ select { background: #23242d; width: 100%; border: 1px solid #393947; padding: 1
     .device { display:none }
     .nav { padding: 12px 8px }
 }
+.window-grip { position:fixed; inset:0 0 auto; height:32px; z-index:1 }
+.window-grip ~ .shell aside { padding-top:44px }
+.window-grip ~ .shell > main { margin-top:32px; padding-top:12px }
+.window-grip ~ .shell nav { margin-top:28px }
+.window-grip ~ .welcome .intro { padding-top:max(48px,4vw) }
+.window-grip ~ .welcome .setup { margin-top:32px; padding-top:12px }
+@media(max-width:880px) {
+    .window-grip ~ .shell aside { padding-top:32px }
+    .window-grip ~ .shell nav, .window-grip ~ .shell > main { margin-top:0 }
+}
 @media(prefers-reduced-motion:reduce) { * { transition: none !important } }

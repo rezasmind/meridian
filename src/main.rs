@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "macos")]
+use dioxus::desktop::tao::platform::macos::WindowBuilderExtMacOS;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 
@@ -13,6 +15,11 @@ fn main() {
         .with_title("Meridian")
         .with_inner_size(LogicalSize::new(1140., 790.))
         .with_min_inner_size(LogicalSize::new(760., 610.));
+    #[cfg(target_os = "macos")]
+    let window = window
+        .with_title_hidden(true)
+        .with_titlebar_transparent(true)
+        .with_fullsize_content_view(true);
     let config = Config::new()
         .with_window(window)
         .with_background_color((13, 14, 18, 255))
