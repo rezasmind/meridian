@@ -18,7 +18,17 @@ fn validate(body: &str, release: bool) -> Option<Value> {
     let code = data["country_code"].as_str()?;
     let zone = data["timezone"]["id"].as_str()?;
     let profile = verified_profile(code, zone)?;
-    Some(json!({"ip":ip.to_string(),"zone":zone,"locale":profile.locale,"country":profile.country}))
+    let mut result = json!({
+        "ip":ip.to_string(), "zone":zone, "locale":profile.locale, "country":profile.country
+    });
+    if let (Some(lat), Some(lon)) = (data["latitude"].as_f64(), data["longitude"].as_f64())
+        && (-90.0..=90.0).contains(&lat)
+        && (-180.0..=180.0).contains(&lon)
+    {
+        result["latitude"] = json!(lat);
+        result["longitude"] = json!(lon);
+    }
+    Some(result)
 }
 
 #[cfg(target_os = "android")]
@@ -46,6 +56,13 @@ mod tests {
     fn verify_location_pair() {
         let valid = r#"{"success":true,"ip":"2001:db8::1","country_code":"DE","timezone":{"id":"Europe/Berlin"}}"#;
         assert_eq!(validate(valid, false).unwrap()["locale"], "de-DE");
+        let mut sample: Value = serde_json::from_str(valid).unwrap();
+        sample["latitude"] = json!(52.52);
+        sample["longitude"] = json!(13.4);
+        let location = validate(&sample.to_string(), false).unwrap();
+        assert_eq!(location["latitude"], 52.52);
+        sample["longitude"] = json!(181);
+        assert!(validate(&sample.to_string(), false).unwrap()["latitude"].is_null());
         assert!(validate(&valid.replace("DE", "US"), false).is_none());
         assert!(validate(&valid.replace("2001:db8::1", "bad"), false).is_none());
     }

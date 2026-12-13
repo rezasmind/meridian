@@ -13,8 +13,8 @@ export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$llvm/x86_64-linux-android28-cl
 export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
 version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
 code=$(echo "$version" | awk -F. '{ print $1*1000000+$2*1000+$3 }')
-out="target/bundles/$version/Meridian-android.apk"
-mkdir -p "target/bundles/$version"
+out="${1:-target/bundles/$version/Meridian-android.apk}"
+mkdir -p "$(dirname "$out")" target
 work=$(mktemp -d "target/android.XXXXXX")
 mkdir "$work/classes"
 for arch in aarch64 x86_64; do
@@ -25,8 +25,8 @@ for arch in aarch64 x86_64; do
     cp "target/$arch-linux-android/release/examples/libmeridian_android.so" "$work/lib/$abi/"
 done
 aapt2 compile --dir android/res -o "$work/res.zip"
-aapt2 link -I "$jar" --manifest android/AndroidManifest.xml --version-code "$code" --version-name "$version" -o "$work/base.apk" "$work/res.zip"
-javac --release 11 -classpath "$jar" -d "$work/classes" android/MainActivity.java
+aapt2 link --java "$work" -I "$jar" --manifest android/AndroidManifest.xml --version-code "$code" --version-name "$version" -o "$work/base.apk" "$work/res.zip"
+javac --release 11 -classpath "$jar" -d "$work/classes" android/*.java "$work/app/meridian/mobile/R.java"
 d8 --min-api 28 --lib "$jar" --output "$work" "$work"/classes/app/meridian/mobile/*.class
 (cd "$work" && zip -q -0 base.apk classes.dex lib/*/*.so)
 zipalign -P 16 4 "$work/base.apk" "$work/aligned.apk"
