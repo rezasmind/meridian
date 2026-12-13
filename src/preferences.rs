@@ -19,7 +19,7 @@ impl Default for Automation {
         Self {
             zone: true,
             locale: true,
-            vpn_only: false,
+            vpn_only: true,
             firefox: false,
             share_city: false,
         }
@@ -50,7 +50,18 @@ fn directory() -> Result<PathBuf> {
 const NAME: &str = "automation-v1.json";
 
 pub fn load() -> Result<Option<Mode>> {
-    let file = directory()?.join(NAME);
+    let mode = read_setting(NAME)?;
+    if let Some(Mode::Automatic(a)) = mode
+        && !a.zone
+        && !a.locale
+    {
+        return Err("Select at least one system setting.".into());
+    }
+    Ok(mode)
+}
+
+pub(crate) fn read_setting<T: serde::de::DeserializeOwned>(name: &str) -> Result<Option<T>> {
+    let file = directory()?.join(name);
     match fs::symlink_metadata(&file) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Ok(m) if m.is_file() && m.len() < 1024 => {
@@ -65,17 +76,16 @@ pub fn load() -> Result<Option<Mode>> {
         _ => return Err("Could not safely load settings. Please review setup.".into()),
     }
     let bytes = fs::read(file).map_err(|_| "Cannot read your settings.")?;
-    let mode = serde_json::from_slice(&bytes).map_err(|_| "Settings invalid. Review setup.")?;
-    if let Mode::Automatic(a) = mode
-        && !a.zone
-        && !a.locale
-    {
-        return Err("Select at least one system setting.".into());
-    }
-    Ok(Some(mode))
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| "Settings invalid. Review setup.".into())
 }
 
 pub fn save(mode: Mode) -> Result<()> {
+    write_setting(NAME, mode)
+}
+
+pub(crate) fn write_setting(name: &str, value: impl Serialize) -> Result<()> {
     let dir = directory()?;
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -89,11 +99,11 @@ pub fn save(mode: Mode) -> Result<()> {
         .map_err(|_| "Cannot create settings folder.")?;
     let mut file =
         tempfile::NamedTempFile::new_in(&dir).map_err(|_| "Cannot create preferences.")?;
-    let bytes = serde_json::to_vec(&mode).map_err(|_| "Could not encode preferences.")?;
+    let bytes = serde_json::to_vec(&value).map_err(|_| "Could not encode preferences.")?;
     file.write_all(&bytes)
         .and_then(|_| file.as_file().sync_all())
         .map_err(|_| "Cannot write preferences.")?;
-    file.persist(dir.join(NAME))
+    file.persist(dir.join(name))
         .map_err(|_| "Could not save preferences. Previous startup choice remains in effect.")?;
     Ok(())
 }

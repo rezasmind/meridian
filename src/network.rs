@@ -1,6 +1,6 @@
 #[cfg(unix)]
 use crate::run;
-use crate::{Profile, Result, command, profile};
+use crate::{Profile, Result, command, verified_profile};
 use serde::Deserialize;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -95,10 +95,10 @@ struct Zone {
     id: String,
 }
 
-pub fn lookup(tunnel_only: bool) -> Result<Exit> {
+pub(crate) fn get(tunnel_only: bool, url: &'static str, limit: usize) -> Result<(Route, String)> {
     let before = route().ok_or("IPv4 route unavailable. Check network settings.")?;
     if tunnel_only && !before.tunnel {
-        return Err("Monitoring paused until a tunnel route is detected.".into());
+        return Err("Waiting for a VPN tunnel.".into());
     }
     #[cfg(unix)]
     let mut curl = command("/usr/bin/curl");
@@ -123,42 +123,43 @@ pub fn lookup(tunnel_only: bool) -> Result<Exit> {
             "--max-time",
             "10",
             "--max-filesize",
-            "16384",
+            &limit.to_string(),
+            "--user-agent",
+            "Meridian-Desktop",
             "--proto",
             "=https",
             "--write-out",
             "\n%{local_ip}",
-            "https://ipwho.is/",
+            url,
         ])
         .env_remove("CURL_CA_BUNDLE")
         .env_remove("SSL_CERT_FILE")
         .env_remove("SSL_CERT_DIR")
         .output()
         .map_err(|_| "System curl is missing.")?;
-    if !output.status.success() || output.stdout.len() > 16432 {
-        return Err(
-            "IP lookup failed. Check HTTPS, Cloudflare DNS and system curl support.".into(),
-        );
+    if !output.status.success() || output.stdout.len() > limit + 48 {
+        return Err("Request failed. Check HTTPS, Cloudflare DNS and system curl support.".into());
     }
     let raw = std::str::from_utf8(&output.stdout).map_err(|_| "Invalid lookup encoding.")?;
     let (body, local) = raw.rsplit_once('\n').ok_or("Missing route information.")?;
     if local != before.source.to_string() || route().as_ref() != Some(&before) {
         return Err("Network changed during the lookup. Check again.".into());
     }
+    Ok((before, body.to_owned()))
+}
+
+pub fn lookup(tunnel_only: bool) -> Result<Exit> {
+    let (before, body) = get(tunnel_only, "https://ipwho.is/", 16384)?;
     let data: Response =
-        serde_json::from_str(body).map_err(|_| "Location service returned no usable result.")?;
+        serde_json::from_str(&body).map_err(|_| "Location service returned no usable result.")?;
     if !data.success
         || !(-90.0..=90.0).contains(&data.latitude)
         || !(-180.0..=180.0).contains(&data.longitude)
     {
         return Err("Location service returned invalid coordinates.".into());
     }
-    let profile = profile(&data.country_code, &data.timezone.id)
-        .ok_or("Unrecognized country or time zone.")?;
-    // A recognized zone alone does not establish that it belongs to this country.
-    if !crate::profiles().any(|choice| choice == profile) {
-        return Err("Country and time zone do not match. No changes made.".into());
-    }
+    let profile = verified_profile(&data.country_code, &data.timezone.id)
+        .ok_or("Country and time zone do not match. No changes made.")?;
     Ok(Exit {
         ip: data.ip,
         profile,

@@ -14,17 +14,24 @@ pub enum Page {
     Network,
     System,
     Browser,
+    Updates,
 }
-pub const PAGES: [(Page, &str, &str); 4] = [
+pub const PAGES: [(Page, &str, &str); 5] = [
     (Page::Overview, "Overview", "layout-grid"),
     (Page::Network, "VPN & network", "network"),
     (Page::System, "System settings", "sliders-horizontal"),
     (Page::Browser, "Browser privacy", "shield-check"),
+    (Page::Updates, "Updates", "refresh-cw"),
 ];
 
 #[derive(Default, Clone, PartialEq)]
 pub struct State {
     pub page: Page,
+    pub auto_updates: bool,
+    pub checking_updates: bool,
+    pub update: Option<meridian::updates::Update>,
+    pub update_status: Option<Result<String>>,
+    next_update_check: Option<Instant>,
     pub route: Option<Route>,
     pub settings: Settings,
     pub exit: Option<Exit>,
@@ -35,6 +42,7 @@ pub struct State {
     pub syncing: bool,
     launch_pending: bool,
     launched: bool,
+    browser_city: Option<(f64, f64)>,
     pub busy: bool,
     pub message: Option<Result<String>>,
     pub show_ip: bool,
@@ -58,6 +66,10 @@ impl State {
 
     pub fn tunnel(&self) -> bool {
         self.route.as_ref().is_some_and(|r| r.tunnel)
+    }
+
+    pub fn waiting_for_vpn(&self) -> bool {
+        self.automation.is_some_and(|a| a.vpn_only) && !self.tunnel()
     }
 
     fn ready(&self) -> bool {
@@ -90,6 +102,28 @@ impl State {
         self.message = None;
     }
 
+    fn accept_exit(&mut self, exit: Exit) -> Option<Changes> {
+        let profile = exit.profile;
+        if self
+            .exit
+            .as_ref()
+            .is_none_or(|e| e.ip != exit.ip || e.profile != profile || e.route != exit.route)
+        {
+            self.clear_exit();
+            if !self.manual {
+                self.selected = Some(profile);
+            }
+            self.share_city = exit.route.tunnel && self.automation.is_some_and(|a| a.share_city);
+        }
+        self.exit = Some(exit);
+        // The OS can reset settings even when the exit stays the same.
+        self.automation.map(|a| Changes {
+            profile,
+            zone: a.zone,
+            locale: a.locale,
+        })
+    }
+
     fn clear_exit(&mut self) {
         if !self.manual {
             self.selected = None;
@@ -114,17 +148,76 @@ impl Controller {
         true
     }
 
+    pub fn check_updates(mut self) {
+        let vpn_only = {
+            let mut s = self.0.write();
+            if s.checking_updates {
+                return;
+            }
+            s.checking_updates = true;
+            s.update_status = None;
+            s.automation.is_some_and(|a| a.vpn_only)
+        };
+        spawn(async move {
+            let result = tokio::task::spawn_blocking(move || meridian::updates::check(vpn_only))
+                .await
+                .unwrap_or_else(|_| Err("Update check interrupted.".into()));
+            let mut s = self.0.write();
+            s.checking_updates = false;
+            let delay = if result.is_ok() { 86400 } else { 3600 };
+            s.next_update_check = Some(Instant::now() + Duration::from_secs(delay));
+            s.update_status = Some(result.map(|update| {
+                let message = match &update {
+                    Some(u) => format!("Meridian {} is available.", u.tag()),
+                    None => "You’re up to date.".into(),
+                };
+                s.update = update;
+                message
+            }));
+        });
+    }
+
+    pub fn enable_updates(mut self, enabled: bool) {
+        if let Err(e) = meridian::updates::save(enabled) {
+            self.0.write().update_status = Some(Err(e));
+            return;
+        }
+        self.0.write().auto_updates = enabled;
+        if enabled && !self.0.peek().waiting_for_vpn() {
+            self.check_updates();
+        }
+    }
+
+    pub fn open_update(self, download: bool) {
+        let update = self.0.peek().update.clone();
+        if let Some(update) = update {
+            self.task(move || {
+                update.open(download)?;
+                Ok("Opened GitHub in your browser.".into())
+            });
+        }
+    }
+
     pub fn init(mut self) {
         spawn(async move {
             let snapshot = tokio::task::spawn_blocking(|| {
-                (network::route(), system::read(), preferences::load())
+                (
+                    network::route(),
+                    system::read(),
+                    preferences::load(),
+                    meridian::updates::automatic(),
+                )
             })
             .await;
-            if let Ok((route, settings, saved)) = snapshot {
+            if let Ok((route, settings, saved, updates)) = snapshot {
                 let mut s = self.0.write();
                 s.route = route;
                 s.settings = settings;
                 s.busy = false;
+                match updates {
+                    Ok(enabled) => s.auto_updates = enabled,
+                    Err(e) => s.update_status = Some(Err(e)),
+                }
                 match saved {
                     Ok(Some(mode)) => s.activate(mode),
                     Ok(None) => s.setup = true,
@@ -142,6 +235,17 @@ impl Controller {
                 self.finish(Err("Could not read local settings.".into()));
             }
             loop {
+                let due = {
+                    let s = self.0.peek();
+                    s.auto_updates
+                        && !s.setup
+                        && !s.checking_updates
+                        && !s.waiting_for_vpn()
+                        && s.next_update_check.is_none_or(|t| t <= Instant::now())
+                };
+                if due {
+                    self.check_updates();
+                }
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 if !self.0.peek().ready() {
                     continue;
@@ -209,37 +313,15 @@ impl Controller {
                 .await
                 .unwrap_or_default();
             let mut s = self.0.write();
-            s.checked = Some(Instant::now());
+            s.checked = (s.route == route).then(Instant::now);
             s.route = route;
             s.busy = false;
             match result {
                 Ok(exit) if Some(&exit.route) == s.route.as_ref() => {
-                    let changed = s
-                        .exit
-                        .as_ref()
-                        .is_none_or(|e| e.ip != exit.ip || e.profile != exit.profile);
-                    if changed {
-                        s.clear_exit();
-                        if !s.manual {
-                            s.selected = Some(exit.profile);
-                        }
-                    }
-                    let profile = exit.profile;
-                    if changed {
-                        s.share_city =
-                            exit.route.tunnel && s.automation.is_some_and(|a| a.share_city);
-                    }
-                    s.exit = Some(exit);
-                    if changed && let Some(a) = s.automation {
+                    s.checked = Some(Instant::now());
+                    if let Some(changes) = s.accept_exit(exit) {
                         drop(s);
-                        self.apply(
-                            Changes {
-                                profile,
-                                zone: a.zone,
-                                locale: a.locale,
-                            },
-                            true,
-                        );
+                        self.apply(changes, true);
                     }
                 }
                 other => {
@@ -350,6 +432,10 @@ impl Controller {
                 self.0.write().syncing = false;
                 let exit = self.0.peek().exit.clone();
                 let share = self.0.peek().share_city;
+                let city = exit
+                    .as_ref()
+                    .filter(|_| share)
+                    .map(|e| (e.latitude, e.longitude));
                 let launch = tokio::task::spawn_blocking(move || {
                     if network::route().as_ref() != exit.as_ref().map(|e| &e.route) {
                         return Err("Connection changed. Start Firefox when ready.".into());
@@ -359,6 +445,7 @@ impl Controller {
                 .await
                 .unwrap_or_else(|_| Err("Firefox launch interrupted.".into()));
                 self.0.write().launched = launch.is_ok();
+                self.0.write().browser_city = city;
                 let applied = result.unwrap_or_default();
                 self.finish(match launch {
                     Ok(v) => Ok(format!("{applied} {v}")),
@@ -366,7 +453,15 @@ impl Controller {
                 });
                 return;
             }
-            if automatic && self.0.peek().launched && self.0.peek().share_city {
+            let city_changed = {
+                let s = self.0.peek();
+                s.launched
+                    && s.share_city
+                    && s.exit
+                        .as_ref()
+                        .is_some_and(|e| s.browser_city != Some((e.latitude, e.longitude)))
+            };
+            if automatic && city_changed {
                 self.finish(
                     result.map(|v| format!("{v} Restart private Firefox to use the new city.")),
                 );
@@ -417,4 +512,47 @@ fn launch_browser(share: bool, previous: Option<Exit>) -> Result<String> {
         return Err("VPN location changed. Check your IP again.".into());
     }
     browser::launch(Some(&fresh))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_exit_still_reconciles_enabled_settings() {
+        let mut s = State::default();
+        let exit = Exit {
+            ip: "203.0.113.1".parse().unwrap(),
+            city: "Test".into(),
+            profile: meridian::profiles().next().unwrap(),
+            latitude: 0.,
+            longitude: 0.,
+            route: Route {
+                interface: "utun1".into(),
+                source: "10.0.0.1".parse().unwrap(),
+                tunnel: true,
+            },
+        };
+        s.activate(Mode::Automatic(Automation {
+            locale: false,
+            ..Automation::default()
+        }));
+        s.accept_exit(exit.clone()).unwrap();
+        let changes = s.accept_exit(exit.clone()).unwrap();
+        assert!(changes.zone && !changes.locale);
+        assert!(changes.profile == exit.profile);
+        s.activate(Mode::Manual);
+        assert!(s.accept_exit(exit).is_none());
+    }
+
+    #[test]
+    fn new_setup_waits_for_vpn_and_preserves_explicit_direct_opt_in() {
+        let mut s = State::default();
+        s.edit_setup();
+        assert!(s.draft.vpn_only);
+        s.draft.vpn_only = false;
+        s.activate(Mode::Automatic(s.draft));
+        s.edit_setup();
+        assert!(!s.draft.vpn_only);
+    }
 }

@@ -20,7 +20,7 @@ pub fn app() -> Element {
     use_hook(move || c.init());
     let s = state();
     let heading = PAGES[s.page as usize].1;
-    let watching = if s.automation.is_some_and(|a| a.vpn_only) && !s.tunnel() {
+    let watching = if s.waiting_for_vpn() {
         "Waiting for VPN"
     } else if s.automation.is_some() {
         "Automatic"
@@ -70,6 +70,9 @@ pub fn app() -> Element {
                         button { class: if page == s.page { "nav active" } else { "nav" },
                             onclick: move |_| state.write().visit(page),
                             Icon { name: icon } "{label}"
+                            if page == Page::Updates && s.update.is_some() {
+                                span { class:"update-dot", aria_label:"Update available", "●" }
+                            }
                         }
                     }
                 }
@@ -99,6 +102,7 @@ pub fn app() -> Element {
                     Page::Network => network(c, &s),
                     Page::System => system(c, &s),
                     Page::Browser => browser(c, &s),
+                    Page::Updates => updates(c, &s),
                 }
             }
         }
@@ -114,7 +118,7 @@ fn onboarding(c: Controller, s: &State, progress: &'static str) -> Element {
     } else if cfg!(windows) {
         "Windows may ask for administrator approval to change the time zone."
     } else {
-        "macOS asks for administrator approval when the system time zone needs to change."
+        "To prevent resets, turn off automatic time zone in macOS Date & Time. Changes may require administrator approval."
     };
     rsx! {
         div { class:"welcome",
@@ -335,6 +339,61 @@ fn summary(change: Changes) -> String {
     values.join("  /  ")
 }
 
+fn updates(c: Controller, s: &State) -> Element {
+    let current = meridian::updates::CURRENT;
+    let waiting = s.waiting_for_vpn();
+    rsx! {
+        section { class:"card detail",
+            div { class:"card-title",
+                h3 { "Meridian v{current}" }
+                Badge { class:"neutral", "{OS}" }
+            }
+            div { class:"line",
+                div { role:"status",
+                    strong { "Stable releases" }
+                    small {
+                        if s.checking_updates { "Checking GitHub…" }
+                        else if waiting { "Waiting for a VPN tunnel." }
+                        else if let Some(result) = &s.update_status {
+                            {match result { Ok(text) | Err(text) => text.clone() }}
+                        } else { "Check GitHub for a newer version." }
+                    }
+                }
+                Button { class:"secondary", disabled:s.checking_updates || waiting,
+                    onclick:move |_| c.check_updates(), "Check now"
+                }
+            }
+            if let Some(update) = &s.update {
+                div { class:"line",
+                    div {
+                        strong { "{update.tag()}" }
+                        if let Some(file) = update.package() { small { "{file}" } }
+                        else { small { "No matching package. Review the available builds on GitHub." } }
+                    }
+                    if update.package().is_some() {
+                        Button { disabled:s.busy || waiting, onclick:move |_| c.open_update(true), "Download" }
+                    }
+                }
+                Button { class:"plain link", disabled:s.busy || waiting, onclick:move |_| c.open_update(false),
+                    "Release notes & checksums" Icon { name:"arrow-up-right" }
+                }
+                p { class:"fine", "Verify the checksum, quit Meridian, then replace the app with the extracted build." }
+            }
+        }
+        section { class:"card",
+            div { class:"line",
+                div { strong { "Automatic update checks" }
+                    small { "Check at launch and every 24 hours while Meridian is open." }
+                }
+                Switch { checked:s.auto_updates, aria_label:"Automatic update checks",
+                    onchange:move |enabled| c.enable_updates(enabled)
+                }
+            }
+            p { class:"fine", "Checks contact GitHub and Cloudflare DNS. VPN-only mode applies while enabled. Downloads open in your browser and installation is manual." }
+        }
+    }
+}
+
 fn system(c: Controller, s: &State) -> Element {
     let mut state = c.0;
     if let Some(change) = s.pending {
@@ -407,6 +466,17 @@ fn system(c: Controller, s: &State) -> Element {
 #[cfg(target_os = "macos")]
 fn simulation(c: Controller, s: &State) -> Element {
     rsx! {
+        div { class:"line",
+            div { strong { "Meridian location access" } small { "Optional. Request permission without reading your coordinates." } }
+            Button { class:"secondary", disabled:s.busy, onclick:move |_| {
+                let mut state = c.0;
+                match crate::location::request() {
+                    Ok(false) => c.open(Panel::Location),
+                    Ok(true) => state.write().message = Some(Ok("Permission requested. Review Location Services in System Settings.".into())),
+                    Err(e) => state.write().message = Some(Err(e)),
+                }
+            }, "Request or review" }
+        }
         div { class:"line",
             div { strong { "Core Location simulation" } small { "Use the last checked VPN city in the Xcode debugger." } }
             Button { class:"secondary", disabled:s.busy || !s.tunnel() || s.exit.is_none(), onclick:move |_| c.export(), "Export GPX" }

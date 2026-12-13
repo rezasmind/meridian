@@ -20,7 +20,9 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>Meridian</string>
     <key>CFBundleIconFile</key><string>Meridian.icns</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
-    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleVersion</key><string>5</string>
+    <key>NSLocationUsageDescription</key><string>Meridian requests optional device location access so you can manage its permission in Location Services. IP syncing does not use GPS.</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>Manage Meridian’s optional location permission in Location Services. IP syncing does not use GPS.</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>

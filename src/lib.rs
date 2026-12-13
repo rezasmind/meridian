@@ -1,15 +1,22 @@
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_os = "android"))]
 pub mod browser;
+#[cfg(not(target_os = "android"))]
 pub mod network;
+#[cfg(not(target_os = "android"))]
 pub mod preferences;
+#[cfg(not(target_os = "android"))]
 pub mod system;
+pub mod updates;
 
 use chrono_tz::Tz;
+#[cfg(not(target_os = "android"))]
 use std::process::Command;
 
 pub type Result<T> = std::result::Result<T, String>;
 
+#[cfg(not(target_os = "android"))]
 pub(crate) fn command(path: &str) -> Command {
     #[cfg(windows)]
     {
@@ -26,6 +33,7 @@ pub(crate) fn command(path: &str) -> Command {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn run(path: &str, args: &[&str]) -> Result<String> {
     let result = command(path)
         .args(args)
@@ -65,6 +73,13 @@ pub fn profiles() -> impl Iterator<Item = Profile> {
             let (code, zone) = line.split_once('\t')?;
             profile(code, zone)
         })
+}
+
+pub fn verified_profile(code: &str, zone: &str) -> Option<Profile> {
+    include_str!("../assets/zones.tsv")
+        .lines()
+        .any(|row| row.split_once('\t') == Some((code, zone)))
+        .then(|| profile(code, zone))?
 }
 
 fn profile(code: &str, zone: &str) -> Option<Profile> {

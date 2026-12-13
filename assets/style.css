@@ -26,6 +26,7 @@ aside { display: flex; flex-direction: column; padding: 29px 14px 23px; backgrou
 nav { margin-top: 42px; display: grid; gap: 6px }
 .nav { gap: 13px; padding: 14px; font-weight: 510; color: #adafbe; border-radius: 10px; text-align: left }
 .nav:hover, .plain:hover, .setting:hover { color: #fff; background: #ffffff07 }
+.update-dot { margin-left: auto; color: var(--accent); font-size: 11px }
 .nav.active { color: #c9b5ff; background: #302745 }
 .device { gap: 13px; margin: auto 6px 0; padding: 22px 7px 0; border-top: 1px solid var(--border) }
 .device .icon { color: var(--muted); width: 21px; height: 21px }

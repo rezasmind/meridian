@@ -4,24 +4,27 @@
 
 <p align="center">
   <a href="https://github.com/rezasmind/meridian/releases/latest"><strong>Download Meridian</strong></a>
-  &nbsp; · &nbsp; <a href="#get-started">Quick start</a>
+  &nbsp; · &nbsp; <a href="#screenshots">Screenshots</a>
+  &nbsp; · &nbsp; <a href="#get-started">Desktop setup</a>
+  &nbsp; · &nbsp; <a href="#android-beta">Android</a>
   &nbsp; · &nbsp; <a href="#scope-and-privacy">Privacy</a>
   &nbsp; · &nbsp; <a href="#requirements-and-builds">Build from source</a>
 </p>
 
-**Switch your VPN from Toronto to Paris.** Meridian can move your system clock to Paris time, update regional formats to French, or change just one of those settings. It runs on your desktop using Rust, Dioxus and the system webview.
+**Switch your VPN from Toronto to Paris.** Meridian can move your system clock to Paris time, update regional formats to French, or change just one of those settings. On Android, Meridian shows the matching time zone and locale and opens the settings you need to change them.
 
-## Download v0.2.1
+## Download v0.2.3
 
 | Platform | Architecture | Package |
 | --- | --- | --- |
-| **macOS** | Apple silicon | [Meridian.app · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.2.1/Meridian-macos-arm64.zip) |
-| **Windows** | Intel and AMD x64 | [meridian.exe · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.2.1/Meridian-windows-x64.zip) |
-| **Linux** | ARM64 · systemd | [Meridian · tar.gz](https://github.com/rezasmind/meridian/releases/download/v0.2.1/Meridian-linux-arm64.tar.gz) |
+| **macOS** | Apple silicon | [Meridian.app · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.2.3/Meridian-macos-arm64.zip) |
+| **Windows** | Intel and AMD x64 | [meridian.exe · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.2.3/Meridian-windows-x64.zip) |
+| **Linux** | ARM64 · systemd | [Meridian · tar.gz](https://github.com/rezasmind/meridian/releases/download/v0.2.3/Meridian-linux-arm64.tar.gz) |
+| **Android beta** | Android 9+ · ARM64 and x86-64 | [Meridian · APK](https://github.com/rezasmind/meridian/releases/download/v0.2.3/Meridian-android.apk) |
 
-[SHA-256 checksums](https://github.com/rezasmind/meridian/releases/download/v0.2.1/SHA256SUMS) · [Source archive](https://github.com/rezasmind/meridian/releases/download/v0.2.1/Meridian-source.zip) · [All releases](https://github.com/rezasmind/meridian/releases)
+[SHA-256 checksums](https://github.com/rezasmind/meridian/releases/download/v0.2.3/SHA256SUMS) · [Source archive](https://github.com/rezasmind/meridian/releases/download/v0.2.3/Meridian-source.zip) · [All releases](https://github.com/rezasmind/meridian/releases)
 
-**New on Mac** — The sidebar and page extend behind the native window controls. The separate gray title strip is gone.
+**Android beta:** This APK is debug-signed for testing. The desktop builds and Android beta include an optional GitHub update checker.
 
 <details>
 <summary><strong>Install and verify your download</strong></summary>
@@ -38,10 +41,26 @@ These are early builds. macOS uses an ad hoc signature without notarization. The
 
 </details>
 
+## Screenshots
+
+### Android · Check a connection
+
+![Android walkthrough: use VPN settings to connect, check the masked IP result, then open Date and time or Language and region.](assets/android-guide.png)
+
+**VPN only** pauses checks until a VPN connects. The middle screenshot shows a direct connection with this option turned off. The last screenshot shows where to apply the suggested settings and check for updates.
+
+### Desktop · Check once or automate
+
+![Meridian on macOS: check the public IP, review system settings and find Updates in the sidebar.](assets/desktop-overview.png)
+
+Choose **Use manual mode** during setup for a one-time check. From **Overview**, select **Check public IP**, then **Review settings** to compare the result before applying changes.
+
 ## Get started
 
+![Desktop setup: choose time zone and region, decide whether to require a VPN, then select Allow and start.](assets/desktop-setup.png)
+
 1. **Choose what follows your IP.** On the first screen, select **Time zone**, **Region & locale**, or both. Keep locale off to preserve your preferred date and number formats.
-2. **Choose when to check.** Turn on **VPN only** to wait for a tunnel. By default Meridian also checks direct connections, including after you disconnect the VPN.
+2. **Choose when to check.** New setups default to **VPN only**. Existing preferences are preserved. Turn this off to follow direct connections too, including after VPN disconnects.
 3. **Select Allow & start.** Meridian saves your choices, checks your IP and applies changes. Approve any required OS prompt. Your OS can ask again later.
 
 | When this happens | Meridian's response |
@@ -52,7 +71,23 @@ These are early builds. macOS uses an ad hoc signature without notarization. The
 | You decline a system prompt | Returns to manual mode. Use **Configure** to resume. |
 | You turn off **Automatic changes** | Stops future checks and updates. Use the system panels on Overview to restore previous values. |
 
-Prefer to check on demand? Choose **Use manual mode**. Your IP stays masked on the dashboard until you reveal it.
+Prefer to check your IP on demand? Choose **Use manual mode**. Your IP stays masked on the dashboard until you reveal it.
+
+### Android beta
+
+For Android 9+ on ARM64 phones or x86-64 devices, install `Meridian-android.apk`. VPN-only is on by default. **Check public IP** uses the active Android network and its DNS settings. Optional checks run every three minutes while open and when the network changes. **App updates** checks GitHub for a stable APK and links to the release page if none is attached.
+
+Android shows the suggested time zone and locale beside shortcuts to system settings. It reports Private DNS status, not leak-test results. The app does not set GPS, run a VPN, modify browsers, or change system settings silently. It requests only Internet and network-state permissions.
+
+Build with JDK 17, Android SDK 35, build-tools 35.0.0 and NDK 27.3.13750724. Set `ANDROID_HOME` and `JAVA_HOME`, run `rustup target add aarch64-linux-android x86_64-linux-android`, then `sh android/build.sh`. Output: `target/bundles/<version>/Meridian-android.apk`. The default APK uses the local debug key. For distribution set `MERIDIAN_KEYSTORE` and `MERIDIAN_STORE_PASS`; use the same signing key for future updates.
+
+### App updates
+
+![Desktop Updates screen showing Check now and the optional automatic update switch.](assets/desktop-updates.png)
+
+Open **Updates → Check now** for the latest stable GitHub release. Optional **Automatic update checks** run at launch and every 24 hours while open, retrying failed requests after an hour. This preference is independent of IP syncing and off by default. Checks use GitHub and Cloudflare DNS over HTTPS, follow active VPN-only mode, and can use direct connections in manual mode.
+
+A dot beside **Updates** indicates a newer version. Choose **Download** for your OS and CPU, or open **Release notes & checksums** to review builds. Your browser handles downloads. Verify the checksum, quit Meridian, and replace the app. No installer runs automatically.
 
 ## Scope and privacy
 
@@ -76,8 +111,8 @@ Close the private Firefox window before quitting Meridian to allow cleanup. A cr
 
 ### System permissions
 
-- macOS uses the administrator prompt for systemsetup. Linux requests interactive polkit authorization through systemd. Windows requests elevation for tzutil only when the regular account cannot apply the time zone. IP lookup does not require GPS permission.
-- Use the location permissions shortcut to control device access in OS settings. On macOS, **Export GPX** saves a new file with the last VPN city for [Xcode simulation](https://developer.apple.com/documentation/corelocation/cllocationsourceinformation/issimulatedbysoftware). The app does not override system GPS or grant itself location permission.
+- macOS uses the administrator prompt for systemsetup. Linux requests interactive polkit authorization through systemd. Windows requests elevation for tzutil only when the regular account cannot apply the time zone. IP lookup does not require GPS permission. On macOS, disable **Set time zone automatically using your current location** under **General → Date & Time** to avoid competing changes. Each successful automatic check reconciles the enabled settings even when the IP stays the same.
+- Use the location permissions shortcut to control device access in OS settings. In the macOS app, **System settings → Request or review** asks for optional Location Services access without reading coordinates. Once decided, it opens the system permission panel. On macOS, **Export GPX** saves a new file with the last VPN city for [Xcode simulation](https://developer.apple.com/documentation/corelocation/cllocationsourceinformation/issimulatedbysoftware). The app does not override system GPS or grant itself location permission.
 - Time zone and locale changes are separate operations. A time zone can remain changed if a locale update fails. Linux uses the system default locale and requires it to be installed. Desktop overrides can take precedence. Windows changes the current user’s culture and home region. macOS updates AppleLocale. Some changes require signing out or restarting other apps.
 
 ## Requirements and builds
@@ -100,6 +135,7 @@ The executable is in `target/release`.
 
 | Version | Highlights |
 | --- | --- |
+| [v0.2.3](https://github.com/rezasmind/meridian/releases/tag/v0.2.3) | Android beta, update checker, VPN-only defaults and macOS permission controls |
 | [v0.2.1](https://github.com/rezasmind/meridian/releases/tag/v0.2.1) | Integrated macOS title bar and native window controls |
 | [v0.2.0](https://github.com/rezasmind/meridian/releases/tag/v0.2.0) | First-run setup, saved automation and VPN-only checks |
 | [v0.1.0](https://github.com/rezasmind/meridian/releases/tag/v0.1.0) | IP lookup, region and time zone controls, temporary Firefox profiles |
