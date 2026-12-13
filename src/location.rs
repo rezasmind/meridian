@@ -10,6 +10,24 @@ thread_local! {
     };
 }
 
+pub fn status() -> &'static str {
+    let Some(_) = MainThreadMarker::new() else {
+        return "Check System Settings";
+    };
+    // SAFETY: the manager is created and queried on the main thread.
+    #[allow(unsafe_code)]
+    MANAGER.with(|manager| unsafe {
+        match manager.authorizationStatus() {
+            CLAuthorizationStatus::NotDetermined => "Access not requested",
+            CLAuthorizationStatus::Denied => "Denied or Location Services off",
+            CLAuthorizationStatus::Restricted => "Access restricted",
+            CLAuthorizationStatus::AuthorizedAlways
+            | CLAuthorizationStatus::AuthorizedWhenInUse => "Allowed by macOS",
+            _ => "Check System Settings",
+        }
+    })
+}
+
 pub fn request() -> Result<bool, String> {
     let _main = MainThreadMarker::new().ok_or("Location access requires the main thread.")?;
     let bundled = std::env::current_exe()

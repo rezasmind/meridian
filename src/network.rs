@@ -95,50 +95,88 @@ struct Zone {
     id: String,
 }
 
+const IRAN_IP: &str = "https://api.ipmyp.ir/";
+
+pub fn iran_ip() -> Result<(Route, IpAddr)> {
+    let (route, body) = get(false, IRAN_IP, 64)?;
+    let ip = body
+        .trim()
+        .parse()
+        .map_err(|_| "IPMYP returned an invalid IP address.")?;
+    Ok((route, ip))
+}
+
 pub(crate) fn get(tunnel_only: bool, url: &'static str, limit: usize) -> Result<(Route, String)> {
     let before = route().ok_or("IPv4 route unavailable. Check network settings.")?;
+    let domestic = url == IRAN_IP;
+    if domestic && before.tunnel {
+        return Err("VPN detected. Direct check cancelled.".into());
+    }
     if tunnel_only && !before.tunnel {
         return Err("Waiting for a VPN tunnel.".into());
     }
     #[cfg(unix)]
-    let mut curl = command("/usr/bin/curl");
+    let curl = || command("/usr/bin/curl");
     #[cfg(windows)]
-    let mut curl = command("curl.exe");
+    let curl = || command("curl.exe");
 
-    // Bind to the observed source. No curlrc, environment proxy, redirect or remote URL input.
-    let output = curl
-        .args([
-            "-q",
-            "--silent",
-            "--fail",
-            "--ipv4",
-            "--noproxy",
-            "*",
-            "--doh-url",
-            "https://cloudflare-dns.com/dns-query",
-            "--resolve",
-            "cloudflare-dns.com:443:1.1.1.1",
-            "--interface",
-            &before.source.to_string(),
-            "--max-time",
-            "10",
-            "--max-filesize",
-            &limit.to_string(),
-            "--user-agent",
-            "Meridian-Desktop",
-            "--proto",
-            "=https",
-            "--write-out",
-            "\n%{local_ip}",
-            url,
-        ])
-        .env_remove("CURL_CA_BUNDLE")
-        .env_remove("SSL_CERT_FILE")
-        .env_remove("SSL_CERT_DIR")
-        .output()
-        .map_err(|_| "System curl is missing.")?;
+    let request = |resolver: &str| {
+        let mut curl = curl();
+        curl.arg("-q");
+        if !domestic {
+            curl.args([
+                "--doh-url",
+                "https://cloudflare-dns.com/dns-query",
+                "--resolve",
+                resolver,
+            ]);
+        }
+        // Bind to the observed source. No curlrc, environment proxy, redirect or remote URL input.
+        let output = curl
+            .args([
+                "--silent",
+                "--fail",
+                "--ipv4",
+                "--noproxy",
+                "*",
+                "--interface",
+                &before.source.to_string(),
+                "--max-time",
+                "10",
+                "--max-filesize",
+                &limit.to_string(),
+                "--user-agent",
+                "Meridian-Desktop",
+                "--proto",
+                "=https",
+                "--write-out",
+                "\n%{local_ip}",
+                url,
+            ])
+            .env_remove("CURL_CA_BUNDLE")
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR")
+            .output()
+            .map_err(|_| "System curl is missing.")?;
+        Ok::<_, String>(output)
+    };
+    let mut output = request("cloudflare-dns.com:443:1.1.1.1")?;
+    if !domestic && matches!(output.status.code(), Some(6 | 7 | 28 | 45 | 52 | 56)) {
+        if route().as_ref() != Some(&before) {
+            return Err("Connection changed. Check again on the new network.".into());
+        }
+        output = request("cloudflare-dns.com:443:1.0.0.1")?;
+    }
     if !output.status.success() || output.stdout.len() > limit + 48 {
-        return Err("Request failed. Check HTTPS, Cloudflare DNS and system curl support.".into());
+        return Err(match output.status.code() {
+            Some(6) if domestic => "Cannot resolve api.ipmyp.ir. Check your network DNS.",
+            Some(6) => "Encrypted DNS unavailable on this connection. Retry after reconnecting.",
+            Some(22) => "The service declined this request. Try again later.",
+            Some(45) => "Network adapter changed. Refresh the connection and try again.",
+            Some(35 | 60) => "Secure connection failed. Check your network and system clock.",
+            _ => "The service is unreachable on this route. Check the connection and try again.",
+        }
+        .into());
     }
     let raw = std::str::from_utf8(&output.stdout).map_err(|_| "Invalid lookup encoding.")?;
     let (body, local) = raw.rsplit_once('\n').ok_or("Missing route information.")?;

@@ -13,16 +13,18 @@
 
 **Switch your VPN from Toronto to Paris.** Meridian can move your system clock to Paris time, update regional formats to French, or change just one of those settings. On Android, the Quick Settings tile controls an IP-based clock, regional formatting and optional GPS simulation.
 
-## Download v0.2.5
+[Changes in 0.2.6](CHANGELOG.md) · Tray and menu bar controls, restore, optional Android background checks and direct IP checks via IPMYP.
+
+## Download v0.2.6
 
 | Platform | Architecture | Package |
 | --- | --- | --- |
-| **macOS** | Apple silicon | [Meridian.app · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.2.5/Meridian-macos-arm64.zip) |
-| **Windows** | Intel and AMD x64 | [meridian.exe · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.2.5/Meridian-windows-x64.zip) |
-| **Linux** | ARM64 · systemd | [Meridian · tar.gz](https://github.com/rezasmind/meridian/releases/download/v0.2.5/Meridian-linux-arm64.tar.gz) |
-| **Android beta** | Android 9+ · ARM64 and x86-64 | [Meridian · APK](https://github.com/rezasmind/meridian/releases/download/v0.2.5/Meridian-android.apk) |
+| **macOS** | Apple silicon | [Meridian.app · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.2.6/Meridian-macos-arm64.zip) |
+| **Windows** | Intel and AMD x64 | [meridian.exe · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.2.6/Meridian-windows-x64.zip) |
+| **Linux** | ARM64 · systemd | [Meridian · tar.gz](https://github.com/rezasmind/meridian/releases/download/v0.2.6/Meridian-linux-arm64.tar.gz) |
+| **Android beta** | Android 9+ · ARM64 and x86-64 | [Meridian · APK](https://github.com/rezasmind/meridian/releases/download/v0.2.6/Meridian-android.apk) |
 
-[SHA-256 checksums](https://github.com/rezasmind/meridian/releases/download/v0.2.5/SHA256SUMS) · [Source archive](https://github.com/rezasmind/meridian/releases/download/v0.2.5/Meridian-source.zip) · [All releases](https://github.com/rezasmind/meridian/releases)
+[SHA-256 checksums](https://github.com/rezasmind/meridian/releases/download/v0.2.6/SHA256SUMS) · [Source archive](https://github.com/rezasmind/meridian/releases/download/v0.2.6/Meridian-source.zip) · [All releases](https://github.com/rezasmind/meridian/releases)
 
 **Android beta:** This APK is debug-signed for testing. The desktop builds and Android beta include an optional GitHub update checker.
 
@@ -71,13 +73,13 @@ Choose **Use manual mode** during setup for a one-time check. From **Overview**,
 | You change VPN servers | Checks the new route and updates the settings you selected. Matching settings are left alone. |
 | The connection drops | Waits for a fresh lookup before using another location. |
 | You decline a system prompt | Returns to manual mode. Use **Configure** to resume. |
-| You turn off **Automatic changes** | Stops future checks and updates. Use the system panels on Overview to restore previous values. |
+| You turn off **Automatic changes** | Stops future checks and updates. In 0.2.6, use **System settings → Review restore** to restore saved values. |
 
 Prefer to check your IP on demand? Choose **Use manual mode**. Your IP stays masked on the dashboard until you reveal it.
 
 ### Android beta
 
-For Android 9+ on ARM64 phones or x86-64 devices, install `Meridian-android.apk`. VPN-only is on by default. **Check public IP** uses the active Android network and its DNS settings. Optional checks run every three minutes while open and when the network changes. **App updates** checks GitHub for a stable APK and links to the release page if none is attached.
+For Android 9+ on ARM64 phones or x86-64 devices, install `Meridian-android.apk`. VPN-only is on by default. **Check public IP** uses the active Android network and its DNS settings. Optional checks run every three minutes and on network changes. In 0.2.6, **Keep checking in background** requires Auto-apply and notification access. Use **Stop** in the notification to pause automation. **App updates** checks GitHub for a stable APK and links to the release page if none is attached.
 
 **Clock and region:** Auto-apply changes the date, time zone and regional formatting inside Meridian. For phone-wide changes, use the **Date & time** and **Language & region** shortcuts. Private DNS status is not a leak test.
 
@@ -101,9 +103,10 @@ A dot beside **Updates** indicates a newer version. Choose **Download** for your
 ### What leaves your device
 
 - The route probe checks the local IPv4 route to 1.1.1.1. A tunnel interface is a hint. Split routing, other devices, other applications and IPv6 traffic can differ. An IPv4 route is required even when the provider reports an IPv6 exit.
-- A lookup sends a request to [ipwho.is](https://ipwhois.io/documentation) using system curl with Cloudflare DNS over HTTPS. Both providers can see connection metadata. Meridian bypasses environment proxies. It checks the source address and route before trusting the result. Review provider terms before distribution or commercial use.
+- In 0.2.6, **Check via IPMYP** appears on direct connections. It sends a one-time HTTPS request to [api.ipmyp.ir](https://ipmyp.ir/docs/#public-ip-api) using network DNS. It displays the IP without changing the VPN-only preference or applying a profile.
+- A standard desktop lookup sends a request to [ipwho.is](https://ipwhois.io/documentation) using system curl with Cloudflare DNS over HTTPS. Both providers can see connection metadata. Meridian bypasses environment proxies. It checks the source address and route before trusting the result. Review provider terms before distribution or commercial use.
 - Monitoring polls the local IPv4 route every 15 seconds. It checks the IP on activation, on a route change and every three minutes on eligible connections. IP locations and language suggestions are approximate.
-- Only the automation choices are saved in Meridian’s per-user configuration folder. No credentials or IP history are stored there. Meridian runs while open and does not install a service.
+- Desktop preferences and original settings are stored in Meridian’s per-user configuration folder. No credentials or IP history are stored there. From 0.2.6, closing hides Meridian when **Keep running when closed** is on and a tray is available. Use **Quit Meridian** in the tray or macOS menu bar to exit.
 
 ### Private Firefox sessions
 
@@ -139,6 +142,7 @@ The executable is in `target/release`.
 
 | Version | Highlights |
 | --- | --- |
+| [v0.2.6](https://github.com/rezasmind/meridian/releases/tag/v0.2.6) | Tray and menu bar, restore, IPMYP direct checks and Android background monitoring |
 | [v0.2.5](https://github.com/rezasmind/meridian/releases/tag/v0.2.5) | Android adaptive icon, Quick Settings tile, consent-based clock and optional GPS simulation |
 | [v0.2.3](https://github.com/rezasmind/meridian/releases/tag/v0.2.3) | Android beta, update checker, VPN-only defaults and macOS permission controls |
 | [v0.2.1](https://github.com/rezasmind/meridian/releases/tag/v0.2.1) | Integrated macOS title bar and native window controls |

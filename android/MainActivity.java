@@ -40,11 +40,13 @@ public final class MainActivity extends Activity {
         }
     };
     private TextView route, location, address, system, release, dns, clock, scope;
-    private Switch autoApply;
+    private Switch autoApply, background;
+    private final Map<String, Switch> options = new HashMap<>();
     private java.text.DateFormat clockFormat;
     private boolean unsupportedZone;
     private android.app.AlertDialog consent;
-    private Button lookup, check, download;
+    private Button lookup, check, download, iran;
+    private TextView iranNotice;
     private String ip, url;
     private String updateMessage = "Check GitHub for a newer version.";
     private Network last;
@@ -106,9 +108,24 @@ public final class MainActivity extends Activity {
                 new int[]{LILAC,MUTED}));
         s.setChecked(prefs.getBoolean(key, fallback));
         s.setSaveEnabled(false);
+        options.put(key, s);
         if (AUTO.equals(key)) autoApply = s;
+        if (MonitorService.BACKGROUND.equals(key)) background = s;
         s.setOnClickListener(v -> {
             boolean on = s.isChecked();
+            if (MonitorService.BACKGROUND.equals(key) && on) {
+                s.setChecked(false);
+                consent = new android.app.AlertDialog.Builder(this)
+                    .setTitle("Keep checking while away?")
+                    .setMessage("With Auto-apply on, Meridian will check ipwho.is every 3 minutes and when networks change, even after you leave. VPN only still applies. A notification shows the network zone and locale with a Stop button. GPS simulation stays in the foreground.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Allow", (dialog, which) -> {
+                        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0) {
+                            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 26);
+                        } else enableBackground();
+                    }).show();
+                return;
+            }
             if ("mock".equals(key) && on) {
                 s.setChecked(false);
                 askForMock(s);
@@ -120,7 +137,8 @@ public final class MainActivity extends Activity {
                 boolean vpnOnly = !allowDirect && prefs.getBoolean("vpn", true);
                 consent = new android.app.AlertDialog.Builder(this)
                     .setTitle(allowDirect ? "Allow direct IP checks?" : "Allow automatic changes?")
-                    .setMessage("While Meridian is open, it will contact ipwho.is at startup, on network changes and every 3 minutes. "
+                    .setMessage("Meridian will contact ipwho.is at startup, on network changes and every 3 minutes. "
+                        + (background.isChecked() ? "Background checks are enabled. " : "Checks run while open. ")
                         + (vpnOnly ? "It will wait for a VPN." : "This includes your direct IP when no VPN is connected.")
                         + "\n\nSelected date, time zone and region settings apply to Meridian’s clock only. "
                         + (prefs.getBoolean("mock", false)
@@ -140,9 +158,54 @@ public final class MainActivity extends Activity {
     }
     private void setOption(String key, boolean on) {
         prefs.edit().putBoolean(key, on).apply();
-        if (!"daily".equals(key)) reset();
+        if (!"daily".equals(key) && !MonitorService.BACKGROUND.equals(key)) reset();
+        if (AUTO.equals(key) || MonitorService.BACKGROUND.equals(key)) syncService();
         if ("daily".equals(key) && on) nextUpdate = 0;
         refresh();
+    }
+
+    private void enableBackground() {
+        background.setChecked(true);
+        setOption(MonitorService.BACKGROUND, true);
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(code, permissions, grants);
+        if (code == 26 && grants.length > 0 && grants[0] == 0) enableBackground();
+    }
+
+    private void syncService() {
+        Intent service = new Intent(this, MonitorService.class);
+        if (active && autoApply.isChecked() && background.isChecked()) {
+            try {
+                if (!getSystemService(android.app.NotificationManager.class).areNotificationsEnabled())
+                    throw new SecurityException();
+                startForegroundService(service);
+                return;
+            } catch (IllegalStateException | SecurityException e) {
+                background.setChecked(false);
+                prefs.edit().putBoolean(MonitorService.BACKGROUND, false).apply();
+                Toast.makeText(this, "Background checks unavailable. Check notification access.", Toast.LENGTH_LONG).show();
+            }
+        }
+        stopService(service);
+    }
+
+    private void restoreDefaults() {
+        consent = new android.app.AlertDialog.Builder(this)
+            .setTitle("Return to normal?")
+            .setMessage("Stop automatic checks and GPS simulation, clear the IP result and reset Meridian’s switches. Phone settings changed by hand stay unchanged.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Reset Meridian", (dialog, which) -> {
+                prefs.edit().clear().apply();
+                options.forEach((key, view) -> view.setChecked("vpn".equals(key) || "zone".equals(key) || "region".equals(key)));
+                updateMessage = "Check GitHub for a newer version.";
+                url = null;
+                download.setVisibility(View.GONE);
+                syncService();
+                reset();
+                refresh();
+            }).show();
     }
 
     private void addTile() {
@@ -278,6 +341,8 @@ public final class MainActivity extends Activity {
         gpsStatus = text(automation, "", 13, MUTED);
         stopMock();
         toggle(automation, "VPN only", "vpn", true);
+        toggle(automation, "Keep checking in background", MonitorService.BACKGROUND, false);
+        button(automation, "Return to normal", false, this::restoreDefaults);
         LinearLayout network = card("Network location");
         route = text(network, "", 14, MINT);
         location = text(network, "IP not checked", 23, INK);
@@ -290,6 +355,8 @@ public final class MainActivity extends Activity {
         address.setVisibility(View.GONE);
         text(network, "IP checks use ipwho.is via Android’s active network.", 13, MUTED);
         lookup = button(network, "Check public IP", true, () -> request(false));
+        iranNotice = text(network, "One direct check shares your IP with api.ipmyp.ir using network DNS. No settings change.", 13, MUTED);
+        iran = button(network, "Check via IPMYP · Iran", false, this::checkIran);
         button(network, "VPN settings", false, () -> open(new Intent(Settings.ACTION_VPN_SETTINGS)));
 
         LinearLayout settings = card("Device settings");
@@ -332,15 +399,19 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean vpn(Network n) {
+    private static boolean vpn(ConnectivityManager cm, Network n) {
         NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
         return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
     }
     private boolean allowed(Network n) {
-        return n != null && (!prefs.getBoolean("vpn", true) || vpn(n));
+        return allowed(cm, prefs, n);
+    }
+    static boolean allowed(ConnectivityManager cm, SharedPreferences prefs, Network n) {
+        return n != null && (!prefs.getBoolean("vpn", true) || vpn(cm, n));
     }
     private void reset() {
         generation++;
+        iran.setEnabled(true);
         stopMock();
         locating = updating = false;
         nextLookup = 0;
@@ -355,7 +426,10 @@ public final class MainActivity extends Activity {
     private void refresh() {
         if (!active) return;
         Network n = cm.getActiveNetwork();
-        boolean tunnel = vpn(n);
+        boolean tunnel = vpn(cm, n);
+        if (!testing) gpsStatus.setText(!gps.isLocationEnabled() ? "Device location is off"
+            : !canMock() ? "Mock location not authorized"
+            : "Mock location allowed · Simulation off");
         if (!Objects.equals(last, n) || tunnel != wasVpn) {
             last = n;
             wasVpn = tunnel;
@@ -369,13 +443,15 @@ public final class MainActivity extends Activity {
                 ? "IP checks on · Clock off"
             : unsupportedZone ? "This time zone isn’t available on this Android version."
             : clockFormat == null ? "On · Waiting for a verified IP location."
-            : "Applied in Meridian · Updates every 3 minutes while open.");
+            : "Applied in Meridian · Updates every 3 minutes.");
         route.setText(n == null ? "Offline" : tunnel ? "VPN connected" : ok ? "Direct connection" : "Waiting for VPN");
         route.setTextColor(tunnel ? MINT : MUTED);
         system.setText(TimeZone.getDefault().getID() + "  ·  " + Locale.getDefault().toLanguageTag());
         LinkProperties lp = n == null ? null : cm.getLinkProperties(n);
         dns.setText(lp == null ? "Private DNS status unavailable" :
             lp.isPrivateDnsActive() ? "Private DNS active" : "Private DNS not active on this network");
+        iran.setVisibility(n != null && !tunnel ? View.VISIBLE : View.GONE);
+        iranNotice.setVisibility(iran.getVisibility());
         lookup.setEnabled(ok && !locating);
         check.setEnabled(ok && !updating);
         download.setEnabled(ok);
@@ -408,7 +484,7 @@ public final class MainActivity extends Activity {
         }
         worker.execute(() -> {
             if (generation != token) return;
-            JSONObject response = fetch(n, update);
+            JSONObject response = fetch(cm, prefs, n, update);
             String error = response.optString("error", null);
             JSONObject result = error == null ? response : null;
             main.post(() -> {
@@ -466,15 +542,44 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private JSONObject failure(String message) {
+    private static JSONObject failure(String message) {
         return new JSONObject(Collections.singletonMap("error", message));
     }
 
-    private JSONObject fetch(Network network, boolean update) {
+    private void checkIran() {
+        Network n = cm.getActiveNetwork();
+        if (n == null || !n.equals(last) || vpn(cm, n)) {
+            refresh();
+            return;
+        }
+        int token = generation;
+        iran.setEnabled(false);
+        worker.execute(() -> {
+            if (generation != token) return;
+            JSONObject result = fetch(cm, prefs, n, false, true);
+            main.post(() -> {
+                if (!active || generation != token) return;
+                iran.setEnabled(true);
+                if (!n.equals(cm.getActiveNetwork()) || vpn(cm, n)) {
+                    refresh();
+                    return;
+                }
+                new android.app.AlertDialog.Builder(this).setTitle("Direct IP · IPMYP")
+                    .setMessage(result.optString("ip", result.optString("error")))
+                    .setPositiveButton("Close", null).show();
+            });
+        });
+    }
+
+    static JSONObject fetch(ConnectivityManager cm, SharedPreferences prefs, Network network, boolean update) {
+        return fetch(cm, prefs, network, update, false);
+    }
+
+    private static JSONObject fetch(ConnectivityManager cm, SharedPreferences prefs, Network network, boolean update, boolean domestic) {
         HttpsURLConnection c = null;
         try {
-            if (!network.equals(cm.getActiveNetwork()) || !allowed(network)) return failure("Network changed. Try again.");
-            c = (HttpsURLConnection)network.openConnection(new java.net.URL(update ? API : "https://ipwho.is/"));
+            if (!network.equals(cm.getActiveNetwork()) || (domestic ? vpn(cm, network) : !allowed(cm, prefs, network))) return failure("Network changed. Try again.");
+            c = (HttpsURLConnection)network.openConnection(new java.net.URL(domestic ? "https://api.ipmyp.ir/" : update ? API : "https://ipwho.is/"));
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(8000);
             c.setReadTimeout(8000);
@@ -485,10 +590,17 @@ public final class MainActivity extends Activity {
             try (InputStream in = c.getInputStream(); ByteArrayOutputStream data = new ByteArrayOutputStream()) {
                 byte[] buf = new byte[4096];
                 for (int count; (count = in.read(buf)) != -1;) {
-                    if (data.size() + count > (update ? 262144 : 16384)) return failure("Response too large.");
+                    if (data.size() + count > (domestic ? 64 : update ? 262144 : 16384)) return failure("Response too large.");
                     data.write(buf, 0, count);
                 }
-                String json = validate(new String(data.toByteArray(), StandardCharsets.UTF_8), update);
+                String body = new String(data.toByteArray(), StandardCharsets.UTF_8);
+                if (domestic) {
+                    String ip = body.trim();
+                    int family = ip.contains(":") ? android.system.OsConstants.AF_INET6 : android.system.OsConstants.AF_INET;
+                    java.net.InetAddress parsed = android.system.Os.inet_pton(family, ip);
+                    return parsed == null ? failure("Invalid IPMYP response.") : new JSONObject().put("ip", parsed.getHostAddress());
+                }
+                String json = validate(body, update);
                 return json == null ? failure("Could not verify the result. Try later.") : new JSONObject(json);
             }
         } catch (java.net.SocketTimeoutException e) {
@@ -510,17 +622,21 @@ public final class MainActivity extends Activity {
     private final ConnectivityManager.NetworkCallback changes = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network n) { refresh(); }
         @Override public void onLost(Network n) { refresh(); }
+        @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities caps) { refresh(); }
     };
     @Override protected void onStart() {
         super.onStart();
         autoApply.setChecked(prefs.getBoolean(AUTO, false));
         prefs.registerOnSharedPreferenceChangeListener(onToggle);
         active = true;
+        MonitorService.visible(true);
+        syncService();
         cm.registerDefaultNetworkCallback(changes, main);
         tick.run();
     }
     @Override protected void onStop() {
         active = false;
+        MonitorService.visible(false);
         prefs.unregisterOnSharedPreferenceChangeListener(onToggle);
         cm.unregisterNetworkCallback(changes);
         main.removeCallbacks(tick);

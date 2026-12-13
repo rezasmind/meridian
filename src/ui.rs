@@ -17,6 +17,20 @@ const OS: &str = if cfg!(target_os = "macos") {
 pub fn app() -> Element {
     let mut state = use_signal(State::initial);
     let c = Controller(state);
+    crate::tray::use_tray(c);
+    #[cfg(target_os = "macos")]
+    dioxus::desktop::use_wry_event_handler(move |event, _| {
+        use dioxus::desktop::tao::event::{Event, WindowEvent};
+        if matches!(
+            event,
+            Event::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            }
+        ) {
+            drop(state.write());
+        }
+    });
     use_hook(move || c.init());
     let s = state();
     let heading = PAGES[s.page as usize].1;
@@ -251,10 +265,33 @@ fn hero(c: Controller, s: &State) -> Element {
     }
 }
 
+fn direct_ip(c: Controller, s: &State) -> Element {
+    let mut state = c.0;
+    rsx! {
+        if !s.tunnel() && s.route.is_some() {
+            section { class:"card",
+                div { class:"line",
+                    div {
+                        strong { "Direct IP · Iran" }
+                        small { "One check shares your IP with api.ipmyp.ir using system DNS. No settings change." }
+                        if let Some(ip) = s.iran_ip {
+                            Button { class:"plain link", onclick:move |_| state.write().show_iran = !state().show_iran,
+                                if s.show_iran { "{ip} · Hide" } else { "Reveal IP" }
+                            }
+                        }
+                    }
+                    Button { class:"secondary", disabled:s.busy, onclick:move |_| c.check_iran(), "Check via IPMYP" }
+                }
+            }
+        }
+    }
+}
+
 fn overview(c: Controller, s: &State) -> Element {
     let mut state = c.0;
     rsx! {
         {hero(c,s)}
+        {direct_ip(c,s)}
         div { class:"grid",
             section { class:"card",
                 div { class:"card-title", h3 { "System settings" }
@@ -262,14 +299,14 @@ fn overview(c: Controller, s: &State) -> Element {
                 }
                 {setting(c, Panel::Clock, "clock-3", "Time zone", &s.settings.zone)}
                 {setting(c, Panel::Region, "languages", "Region & locale", &s.settings.locale)}
-                {setting(c, Panel::Location, "map-pin", "Location permissions", "Review in system settings")}
+                {setting(c, Panel::Location, "map-pin", "Location permissions", location_status())}
             }
             section { class:"card",
                 div { class:"card-title", h3 { "Next session" } Badge { class:"purple", "Firefox" } }
                 div { class:"features",
                     {feature("lock-keyhole","Encrypted DNS","HTTPS only")}
                     {feature("shield","WebRTC","Disabled")}
-                    {feature("locate-fixed","Location",if s.share_city { "VPN city" } else { "Blocked" })}
+                    {feature("locate-fixed","Firefox location",if s.share_city { "VPN city" } else { "Blocked" })}
                 }
                 Button { class:"secondary wide", onclick:move |_| state.write().visit(Page::Browser),
                     "Set up private session" Icon { name:"arrow-right" }
@@ -278,6 +315,13 @@ fn overview(c: Controller, s: &State) -> Element {
         }
         {watch(c,s)}
     }
+}
+
+fn location_status() -> &'static str {
+    #[cfg(target_os = "macos")]
+    return crate::location::status();
+    #[cfg(not(target_os = "macos"))]
+    "Review in system settings"
 }
 
 fn feature(icon: &'static str, title: &str, value: &str) -> Element {
@@ -318,6 +362,7 @@ fn watch(c: Controller, s: &State) -> Element {
 fn network(c: Controller, s: &State) -> Element {
     rsx! {
         {hero(c,s)}
+        {direct_ip(c,s)}
         {watch(c,s)}
         section { class:"card",
             h3 { "Network controls" }
@@ -414,6 +459,23 @@ fn system(c: Controller, s: &State) -> Element {
             }
         };
     }
+    if s.review_restore {
+        return rsx! {
+            section { class:"card detail",
+                h3 { "Restore original settings" }
+                if let Some(original) = &s.original {
+                    p { "This turns off automatic changes and restores the values saved before Meridian changed them." }
+                    if let Some(zone) = &original.zone { div { class:"line", strong { "Time zone" } span { "{zone}" } } }
+                    if let Some(locale) = &original.locale { div { class:"line", strong { "Locale" } span { "{locale}" } } }
+                    if let Some(region) = original.region { div { class:"line", strong { "Home region ID" } span { "{region}" } } }
+                    Button { disabled:s.busy, onclick:move |_| c.restore(), "Restore and turn off" }
+                } else {
+                    p { "No saved settings yet. Meridian saves each value before changing it, starting in version 0.2.6." }
+                }
+                Button { class:"secondary", disabled:s.busy, onclick:move |_| state.write().review_restore=false, "Back" }
+            }
+        };
+    }
     let choices = available_profiles();
     let current = s.selected.map_or(String::new(), |p| p.zone.to_string());
     let locale = s.selected.map_or("Choose a location first", |p| p.locale);
@@ -455,8 +517,27 @@ fn system(c: Controller, s: &State) -> Element {
             }
         }
         section { class:"card",
+            div { class:"line",
+                div { strong { "Original settings" } small { "Restore the time zone and formats saved before changes." } }
+                Button { class:"secondary", disabled:s.busy, onclick:move |_| state.write().review_restore=true, "Review restore" }
+            }
+            div { class:"line",
+                div { strong { "Keep running when closed" }
+                    small { if !s.tray_available { "No tray host detected. Closing exits Meridian." }
+                        else if cfg!(target_os="macos") { "Use the menu bar icon to reopen or quit." }
+                        else { "Use the system tray icon to reopen or quit." } }
+                }
+                Switch { checked:s.tray_available && s.tray_enabled, disabled:!s.tray_available, aria_label:"Keep running when closed", onchange:move |enabled| {
+                    match meridian::preferences::save_tray(enabled) {
+                        Ok(()) => state.write().tray_enabled=enabled,
+                        Err(e) => state.write().message=Some(Err(e)),
+                    }
+                } }
+            }
+        }
+        section { class:"card",
             h3 { "Location services" }
-            {setting(c,Panel::Location,"map-pin","Location permissions","Control which apps can use this device’s location")}
+            {setting(c,Panel::Location,"map-pin","Location permissions",location_status())}
             p { class:"fine", "System location stays under OS control. To use an approximate VPN location for websites, open Browser privacy." }
             {simulation(c, s)}
         }

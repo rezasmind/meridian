@@ -11,6 +11,7 @@ use dioxus::prelude::*;
 
 mod components;
 mod state;
+mod tray;
 mod ui;
 
 fn main() {
@@ -25,6 +26,7 @@ fn main() {
         .with_fullsize_content_view(true);
     let config = Config::new()
         .with_window(window)
+        .with_tray_icon_show_window_on_click(false)
         .with_background_color((13, 14, 18, 255))
         .with_disable_context_menu(true)
         .with_navigation_handler(|_| false)

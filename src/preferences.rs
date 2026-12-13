@@ -47,6 +47,14 @@ fn directory() -> Result<PathBuf> {
         .ok_or_else(|| "Your settings folder is unavailable.".into())
 }
 
+pub fn close_to_tray() -> bool {
+    read_setting("tray.json").ok().flatten().unwrap_or(true)
+}
+
+pub fn save_tray(enabled: bool) -> Result<()> {
+    write_setting("tray.json", enabled)
+}
+
 const NAME: &str = "automation-v1.json";
 
 pub fn load() -> Result<Option<Mode>> {

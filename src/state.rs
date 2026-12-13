@@ -27,6 +27,10 @@ pub const PAGES: [(Page, &str, &str); 5] = [
 #[derive(Default, Clone, PartialEq)]
 pub struct State {
     pub page: Page,
+    pub tray_available: bool,
+    pub tray_enabled: bool,
+    pub original: Option<system::Original>,
+    pub review_restore: bool,
     pub auto_updates: bool,
     pub checking_updates: bool,
     pub update: Option<meridian::updates::Update>,
@@ -45,6 +49,8 @@ pub struct State {
     browser_city: Option<(f64, f64)>,
     pub busy: bool,
     pub message: Option<Result<String>>,
+    pub show_iran: bool,
+    pub iran_ip: Option<std::net::IpAddr>,
     pub show_ip: bool,
     pub share_city: bool,
     pub selected: Option<Profile>,
@@ -73,7 +79,11 @@ impl State {
     }
 
     fn ready(&self) -> bool {
-        self.automation.is_some() && !self.setup && !self.busy && self.pending.is_none()
+        self.automation.is_some()
+            && !self.setup
+            && !self.busy
+            && self.pending.is_none()
+            && !self.review_restore
     }
 
     pub fn edit_setup(&mut self) {
@@ -98,6 +108,7 @@ impl State {
 
     pub fn visit(&mut self, page: Page) {
         self.page = page;
+        self.review_restore = false;
         self.pending = None;
         self.message = None;
     }
@@ -128,6 +139,7 @@ impl State {
         if !self.manual {
             self.selected = None;
         }
+        self.iran_ip = None;
         self.exit = None;
         self.show_ip = false;
         self.share_city = false;
@@ -206,14 +218,19 @@ impl Controller {
                     system::read(),
                     preferences::load(),
                     meridian::updates::automatic(),
+                    system::original(),
                 )
             })
             .await;
-            if let Ok((route, settings, saved, updates)) = snapshot {
+            if let Ok((route, settings, saved, updates, original)) = snapshot {
                 let mut s = self.0.write();
                 s.route = route;
                 s.settings = settings;
                 s.busy = false;
+                match original {
+                    Ok(value) => s.original = value,
+                    Err(e) => s.message = Some(Err(e)),
+                }
                 match updates {
                     Ok(enabled) => s.auto_updates = enabled,
                     Err(e) => s.update_status = Some(Err(e)),
@@ -247,22 +264,26 @@ impl Controller {
                     self.check_updates();
                 }
                 tokio::time::sleep(Duration::from_secs(15)).await;
-                if !self.0.peek().ready() {
+                if self.0.peek().busy || self.0.peek().setup {
                     continue;
                 }
                 let Ok(route) = tokio::task::spawn_blocking(network::route).await else {
                     continue;
                 };
                 let mut s = self.0.write();
-                if !s.ready() {
+                if s.busy || s.setup || s.pending.is_some() || s.review_restore {
                     continue;
                 }
                 if s.route != route {
+                    if s.tunnel() && !route.as_ref().is_some_and(|r| r.tunnel) {
+                        s.message = Some(Ok("VPN disconnected. Previous IP cleared.".into()));
+                    }
                     s.route = route;
                     s.clear_exit();
                     s.checked = None;
                 }
-                if s.route.is_some()
+                if s.ready()
+                    && s.route.is_some()
                     && (s.tunnel() || s.automation.is_some_and(|a| !a.vpn_only))
                     && s.checked
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(180))
@@ -300,6 +321,32 @@ impl Controller {
         });
     }
 
+    pub fn check_iran(mut self) {
+        if !self.start() {
+            return;
+        }
+        self.0.write().iran_ip = None;
+        spawn(async move {
+            let result = tokio::task::spawn_blocking(network::iran_ip)
+                .await
+                .unwrap_or_else(|_| Err("IP check interrupted.".into()));
+            let mut s = self.0.write();
+            s.busy = false;
+            match result {
+                Ok((route, ip)) => {
+                    if s.route.as_ref() != Some(&route) {
+                        s.clear_exit();
+                        s.route = Some(route);
+                        s.checked = None;
+                    }
+                    s.iran_ip = Some(ip);
+                    s.show_iran = false;
+                }
+                Err(e) => s.message = Some(Err(e)),
+            }
+        });
+    }
+
     pub fn check(mut self) {
         if !self.start() {
             return;
@@ -313,6 +360,9 @@ impl Controller {
                 .await
                 .unwrap_or_default();
             let mut s = self.0.write();
+            if s.route != route {
+                s.clear_exit();
+            }
             s.checked = (s.route == route).then(Instant::now);
             s.route = route;
             s.busy = false;
@@ -327,9 +377,15 @@ impl Controller {
                 other => {
                     s.clear_exit();
                     s.configuring = false;
-                    s.message = Some(Err(other
-                        .err()
-                        .unwrap_or_else(|| "Route changed. Check again.".into())));
+                    if s.waiting_for_vpn() {
+                        s.message = Some(Ok(
+                            "VPN only is on. Checks will resume when the tunnel returns.".into(),
+                        ));
+                    } else {
+                        s.message = Some(Err(other
+                            .err()
+                            .unwrap_or_else(|| "Route changed. Check again.".into())));
+                    }
                 }
             }
         });
@@ -400,9 +456,7 @@ impl Controller {
             })
             .await
             .unwrap_or_else(|_| Err("Update interrupted. Check system settings.".into()));
-            if let Ok(settings) = tokio::task::spawn_blocking(system::read).await {
-                self.0.write().settings = settings;
-            }
+            self.reload_settings().await;
             let result = match result {
                 Ok(Outcome::Confirmed(message)) => Ok(message),
                 Ok(Outcome::RouteChanged) => {
@@ -467,6 +521,44 @@ impl Controller {
                 );
                 return;
             }
+            self.finish(result);
+        });
+    }
+
+    async fn reload_settings(mut self) {
+        if let Ok((settings, original)) =
+            tokio::task::spawn_blocking(|| (system::read(), system::original())).await
+        {
+            let mut s = self.0.write();
+            s.settings = settings;
+            s.original = original.unwrap_or_default();
+        }
+    }
+
+    pub fn restore(mut self) {
+        let Some(original) = self.0.peek().original.clone() else {
+            return;
+        };
+        if !self.start() {
+            return;
+        }
+        self.0.write().syncing = true;
+        spawn(async move {
+            let saved = tokio::task::spawn_blocking(|| preferences::save(Mode::Manual)).await;
+            if !matches!(saved, Ok(Ok(()))) {
+                self.finish(Err("Cannot pause automation. Nothing restored.".into()));
+                return;
+            }
+            {
+                let mut s = self.0.write();
+                s.activate(Mode::Manual);
+                s.busy = true;
+                s.review_restore = false;
+            }
+            let result = tokio::task::spawn_blocking(move || original.restore())
+                .await
+                .unwrap_or_else(|_| Err("Restore interrupted. Check system settings.".into()));
+            self.reload_settings().await;
             self.finish(result);
         });
     }
