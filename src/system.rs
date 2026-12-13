@@ -1,4 +1,4 @@
-use crate::{Profile, Result, run};
+use crate::{Profile, Result, network, run};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Panel {
@@ -129,8 +129,14 @@ pub struct Changes {
     pub locale: bool,
 }
 
+pub enum Outcome {
+    Confirmed(String),
+    RouteChanged,
+}
+
 impl Changes {
-    pub fn apply(self) -> Result<String> {
+    pub fn apply(self, expected: Option<&network::Route>) -> Result<Outcome> {
+        let route_changed = || expected.is_some() && network::route().as_ref() != expected;
         if !self.zone && !self.locale {
             return Err("Select at least one change.".into());
         }
@@ -149,7 +155,22 @@ impl Changes {
         #[cfg(unix)]
         let zone = profile.zone.to_string();
 
-        if self.zone && read().zone != zone {
+        let current = read();
+        let set_zone = self.zone && current.zone != zone;
+        let set_locale = self.locale && !matches_locale(&current.locale, profile.locale);
+        #[cfg(target_os = "linux")]
+        let unavailable = set_locale && installed_locale(profile.locale)?.is_none();
+        #[cfg(not(target_os = "linux"))]
+        let unavailable = false;
+        if route_changed() {
+            return Ok(Outcome::RouteChanged);
+        }
+        if !set_zone && !set_locale {
+            return Ok(Outcome::Confirmed(
+                "Your system already matches this location.".into(),
+            ));
+        }
+        if set_zone {
             #[cfg(target_os = "macos")]
             run(
                 "/usr/bin/osascript",
@@ -157,16 +178,36 @@ impl Changes {
                     "-e",
                     "on run argv",
                     "-e",
-                    r#"do shell script "/usr/sbin/systemsetup -settimezone " & quoted form of (item 1 of argv) with administrator privileges"#,
+                    r#"do shell script "/usr/sbin/systemsetup -settimezone " & quoted form of (item 1 of argv) with administrator privileges with prompt ("Meridian needs permission to set the system time zone to " & (item 1 of argv) & ".")"#,
                     "-e",
                     "end run",
                     &zone,
                 ],
             )?;
             #[cfg(target_os = "linux")]
-            run("/usr/bin/timedatectl", &["set-timezone", &zone])?;
+            run(
+                "/usr/bin/busctl",
+                &[
+                    "--system",
+                    "--allow-interactive-authorization=yes",
+                    "call",
+                    "org.freedesktop.timedate1",
+                    "/org/freedesktop/timedate1",
+                    "org.freedesktop.timedate1",
+                    "SetTimezone",
+                    "sb",
+                    &zone,
+                    "true",
+                ],
+            )?;
             #[cfg(windows)]
-            run("tzutil.exe", &["/s", &zone])?;
+            if run("tzutil.exe", &["/s", &zone]).is_err() {
+                // Only elevate the OS time-zone tool with a compiled Windows zone name.
+                let name = zone.replace('\'', "''");
+                crate::powershell(&format!(
+                    r#"$p = Start-Process -FilePath 'C:\Windows\System32\tzutil.exe' -ArgumentList '/s "{name}"' -Verb RunAs -Wait -PassThru; if ($p.ExitCode -ne 0) {{ throw 'timezone' }}"#
+                ))?;
+            }
             if read().zone != zone {
                 return Err(
                     "Time zone could not be confirmed. Check automatic time zone settings.".into(),
@@ -174,7 +215,21 @@ impl Changes {
             }
         }
 
-        if self.locale {
+        if unavailable {
+            let prefix = if self.zone {
+                "Time zone confirmed. "
+            } else {
+                ""
+            };
+            return Ok(Outcome::Confirmed(format!(
+                "{prefix}Locale unchanged. Install the {} UTF-8 locale to enable it.",
+                profile.locale
+            )));
+        }
+        if set_locale {
+            if set_zone && route_changed() {
+                return Ok(Outcome::RouteChanged);
+            }
             change_locale(profile.locale).map_err(|e| {
                 if self.zone {
                     format!("Time zone confirmed. Locale change incomplete. {e}")
@@ -183,17 +238,46 @@ impl Changes {
                 }
             })?;
         }
-        Ok(if self.locale {
-            "Settings confirmed. Reopen apps or sign out to refresh formats."
-        } else {
-            "Time zone confirmed."
-        }
-        .into())
+        Ok(Outcome::Confirmed(
+            if set_locale {
+                "Settings confirmed. Reopen apps or sign out to refresh formats."
+            } else {
+                "Time zone confirmed."
+            }
+            .into(),
+        ))
     }
 }
 
-fn change_locale(value: &str) -> Result<()> {
+fn matches_locale(actual: &str, target: &str) -> bool {
+    let same = actual
+        .split(['.', '@'])
+        .next()
+        .unwrap_or("")
+        .replace('_', "-")
+        .eq_ignore_ascii_case(target);
+    #[cfg(windows)]
+    {
+        // A user can change their home region independently of their display culture.
+        same && crate::powershell(&format!(
+            "(Get-WinHomeLocation).GeoId -eq [System.Globalization.RegionInfo]::new('{target}').GeoId"
+        )).is_ok_and(|v| v == "True")
+    }
     #[cfg(unix)]
+    same
+}
+
+#[cfg(target_os = "linux")]
+fn installed_locale(value: &str) -> Result<Option<String>> {
+    let target = format!("{}.utf8", value.replace('-', "_"));
+    Ok(run("/usr/bin/locale", &["-a"])?
+        .lines()
+        .find(|s| s.replace('-', "").eq_ignore_ascii_case(&target))
+        .map(str::to_owned))
+}
+
+fn change_locale(value: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
     let locale = value.replace('-', "_");
     #[cfg(target_os = "macos")]
     run(
@@ -202,17 +286,22 @@ fn change_locale(value: &str) -> Result<()> {
     )?;
     #[cfg(target_os = "linux")]
     {
-        let installed = run("/usr/bin/locale", &["-a"])?;
-        let name = installed
-            .lines()
-            .find(|s| {
-                s.replace('-', "")
-                    .eq_ignore_ascii_case(&format!("{locale}.utf8"))
-            })
-            .ok_or("Install this UTF-8 locale in your distribution first.")?;
+        let name = installed_locale(value)?.ok_or("Locale is no longer installed.")?;
         run(
-            "/usr/bin/localectl",
-            &["set-locale", &format!("LANG={name}")],
+            "/usr/bin/busctl",
+            &[
+                "--system",
+                "--allow-interactive-authorization=yes",
+                "call",
+                "org.freedesktop.locale1",
+                "/org/freedesktop/locale1",
+                "org.freedesktop.locale1",
+                "SetLocale",
+                "asb",
+                "1",
+                &format!("LANG={name}"),
+                "true",
+            ],
         )?;
     }
     #[cfg(windows)]
@@ -223,13 +312,7 @@ fn change_locale(value: &str) -> Result<()> {
         ))?;
     }
     let actual = read().locale;
-    if actual
-        .split(['.', '@'])
-        .next()
-        .unwrap_or("")
-        .replace('_', "-")
-        != value
-    {
+    if !matches_locale(&actual, value) {
         return Err("The system did not confirm this locale. Check region settings.".into());
     }
     Ok(())

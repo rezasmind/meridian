@@ -1,6 +1,7 @@
 use crate::{components::*, state::*};
 use dioxus::prelude::*;
 use meridian::{
+    preferences::Mode,
     profiles,
     system::{Changes, Panel},
 };
@@ -19,15 +20,31 @@ pub fn app() -> Element {
     use_hook(move || c.init());
     let s = state();
     let heading = PAGES[s.page as usize].1;
-    let watching = if s.monitoring {
-        "Monitoring"
+    let watching = if s.automation.is_some_and(|a| a.vpn_only) && !s.tunnel() {
+        "Waiting for VPN"
+    } else if s.automation.is_some() {
+        "Automatic"
     } else {
         "Manual mode"
     };
-    let mode_icon = if s.monitoring { "radio" } else { "compass" };
+    let mode_icon = if s.automation.is_some() {
+        "radio"
+    } else {
+        "compass"
+    };
+    let progress = if s.syncing {
+        "Applying settings • Check for a system permission prompt"
+    } else {
+        "Checking your connection…"
+    };
     rsx! {
         style { {include_str!("../assets/style.css")} }
         div { dangerous_inner_html: include_str!("../assets/icons.svg") }
+        if s.busy && s.settings.zone.is_empty() {
+            div { class:"loading", role:"status", Icon { name:"compass" } "Reading device settings…" }
+        } else if s.setup || s.configuring {
+            {onboarding(c, &s, progress)}
+        } else {
         div { class: "shell",
             aside {
                 div { class: "brand",
@@ -66,12 +83,95 @@ pub fn app() -> Element {
                         Button { class:"plain", aria_label:"Dismiss", onclick:move |_| state.write().message=None, Icon { name:"x" } }
                     }
                 }
-                if s.busy { div { class:"progress", role:"status", "Working…" } }
+                if s.busy { div { class:"progress", role:"status", "{progress}" } }
                 match s.page {
                     Page::Overview => overview(c, &s),
                     Page::Network => network(c, &s),
                     Page::System => system(c, &s),
                     Page::Browser => browser(c, &s),
+                }
+            }
+        }
+        }
+    }
+}
+
+fn onboarding(c: Controller, s: &State, progress: &'static str) -> Element {
+    let mut state = c.0;
+    let a = s.draft;
+    let explanation = if cfg!(target_os = "linux") {
+        "Linux may ask for authentication. Changes affect system defaults for all users."
+    } else if cfg!(windows) {
+        "Windows may ask for administrator approval to change the time zone."
+    } else {
+        "macOS asks for administrator approval when the system time zone needs to change."
+    };
+    rsx! {
+        div { class:"welcome",
+            section { class:"intro",
+                div { class:"brand", Icon { name:"compass" } "Meridian" }
+                div { class:"intro-copy",
+                    h1 { "Follow your IP" }
+                    p { "Keep your device in sync with your network location, even when you switch VPN servers." }
+                }
+                div { class:"earth", aria_hidden:"true", dangerous_inner_html: include_str!("../assets/globe.svg") }
+            }
+            main { class:"setup",
+                section {
+                    h1 { "Automatic setup" }
+                    p { "Meridian checks your public IP on launch and every 3 minutes using ipwho.is and Cloudflare DNS." }
+                    if let Some(Err(e)) = &s.message { div { class:"notice error", role:"alert", "{e}" } }
+                    div { class:"line",
+                        Icon { name:"clock-3" }
+                        div { strong { "Time zone" } small { "Match local time and daylight saving." } }
+                        Switch { checked:a.zone, disabled:s.busy, aria_label:"Automatic time zone", onchange:move |v| state.write().draft.zone=v }
+                    }
+                    div { class:"line",
+                        Icon { name:"languages" }
+                        div { strong { "Region & locale" } small { "Update language and regional formats." } }
+                        Switch { checked:a.locale, disabled:s.busy, aria_label:"Automatic region and locale", onchange:move |v| state.write().draft.locale=v }
+                    }
+                    div { class:"line",
+                        Icon { name:"network" }
+                        div { strong { "VPN only" }
+                            small { if a.vpn_only { "Wait for a tunnel before checking your IP." } else { "Check direct connections and VPNs." } }
+                        }
+                        Switch { checked:a.vpn_only, disabled:s.busy, aria_label:"VPN only", onchange:move |v| state.write().draft.vpn_only=v }
+                    }
+                    div { class:"line",
+                        Icon { name:"shield-check" }
+                        div { strong { "Start private Firefox" } small { "Open a fresh profile with encrypted DNS and WebRTC off." } }
+                        Switch { checked:a.firefox, disabled:s.busy, aria_label:"Start private Firefox", onchange:move |v| {
+                            let mut data = state.write();
+                            data.draft.firefox = v;
+                            if !v { data.draft.share_city = false; }
+                        } }
+                    }
+                    if a.firefox {
+                        div { class:"line",
+                            Icon { name:"map-pin" }
+                            div { strong { "Use VPN city in Firefox" } small { "Sites still ask permission. Device GPS stays unchanged." } }
+                            Switch { checked:a.share_city, disabled:s.busy, aria_label:"Use VPN city in Firefox", onchange:move |v| state.write().draft.share_city=v }
+                        }
+                    }
+                    div { class:"consent",
+                        Icon { name:"lock-keyhole" }
+                        small { "{explanation} Changes persist after you quit. You can turn automation off at any time." }
+                    }
+                    if s.busy {
+                        div { class:"progress", role:"status", "{progress}" }
+                    } else {
+                        div { class:"actions",
+                            Button { disabled:!a.zone && !a.locale, onclick:move |_| c.choose(Mode::Automatic(a)),
+                                "Allow & start" Icon { name:"arrow-right" }
+                            }
+                            Button { class:"plain", onclick:move |_| c.choose(Mode::Manual), "Use manual mode" }
+                            if s.automation.is_some() {
+                                Button { class:"plain", onclick:move |_| state.write().setup=false, "Cancel" }
+                            }
+                        }
+                        if !a.zone && !a.locale { small { "Choose time zone or region to start." } }
+                    }
                 }
             }
         }
@@ -126,9 +226,9 @@ fn hero(c: Controller, s: &State) -> Element {
                 div { class:"actions",
                     if s.exit.is_some() {
                         Button { disabled:s.busy, onclick:move |_| state.write().visit(Page::System), "Review settings" Icon { name:"arrow-right" } }
-                        Button { class:"secondary", disabled:s.busy, onclick:move |_| c.check(false), Icon { name:"refresh-cw" } "Check again" }
+                        Button { class:"secondary", disabled:s.busy, onclick:move |_| c.check(), Icon { name:"refresh-cw" } "Check again" }
                     } else {
-                        Button { disabled:s.busy || s.route.is_none(), onclick:move |_| c.check(false), Icon { name:"scan-line" } "Check public IP" }
+                        Button { disabled:s.busy, onclick:move |_| c.check(), Icon { name:"scan-line" } "Check public IP" }
                         small { "via ipwho.is" }
                     }
                 }
@@ -181,19 +281,27 @@ fn setting(c: Controller, panel: Panel, icon: &'static str, name: &str, value: &
 }
 
 fn watch(c: Controller, s: &State) -> Element {
+    let mut state = c.0;
+    let detail = match s.automation {
+        None => "Set up automatic IP checks and system changes.",
+        Some(a) if a.vpn_only => "Follow VPN connections only. Direct connections are skipped.",
+        Some(_) => "Follow the public IP at launch and every 3 minutes.",
+    };
     rsx! {
         section { class:"card watch",
             span { class:"tile", Icon { name:"radar" } }
-            div { strong { "Monitor VPN changes" }
-                small { "Check the tunnel IP via ipwho.is every 3 minutes while Meridian is open." }
+            div { strong { "Automatic changes" }
+                small { "{detail}" }
             }
-            Switch { checked:s.monitoring, disabled:s.busy, aria_label:"Monitor VPN changes", onchange:move |on| c.monitor(on) }
+            Button { class:"plain link edit", disabled:s.busy, onclick:move |_| state.write().edit_setup(), "Configure" }
+            Switch { checked:s.automation.is_some(), disabled:s.busy, aria_label:"Automatic changes", onchange:move |on| {
+                if on { state.write().edit_setup(); } else { c.choose(Mode::Manual); }
+            } }
         }
     }
 }
 
 fn network(c: Controller, s: &State) -> Element {
-    let mut state = c.0;
     rsx! {
         {hero(c,s)}
         {watch(c,s)}
@@ -202,18 +310,6 @@ fn network(c: Controller, s: &State) -> Element {
             {setting(c,Panel::Vpn,"network","VPN connections","Connect or disconnect with your VPN provider")}
             {setting(c,Panel::Network,"wifi","Network & DNS","Review adapters, DNS servers and routes")}
             p { class:"fine", "Tunnel detection uses the IPv4 route to 1.1.1.1. Other apps and IPv6 may use another route. Lookups use Cloudflare DNS over HTTPS and share your public IP with ipwho.is." }
-        }
-        if s.monitoring {
-            section { class:"card", h3 { "Approved settings" }
-                if s.rules.is_empty() { p { "No automatic changes approved. Add a rule in System settings." } }
-                for rule in s.rules.iter().copied() {
-                    div { class:"line",
-                        span { "{rule.profile.country} · {rule.profile.zone} — {summary(rule)}" }
-                        Button { class:"secondary", disabled:s.busy, onclick:move |_| state.write().rules.retain(|r| *r!=rule), "Revoke" }
-                    }
-                }
-                small { "Turning off monitoring clears approvals. Applied settings stay in effect." }
-            }
         }
     }
 }
@@ -241,7 +337,7 @@ fn system(c: Controller, s: &State) -> Element {
                 div { class:"line", strong { "{change.profile.country}" } span { "{changes}" } }
                 p { "These settings persist after Meridian closes. Automatic time zone settings may override changes. The OS may ask for authorization." }
                 if change.locale { p { "This may change language and number or date formats. Linux applies the system default for all users." } }
-                if s.remember && s.monitoring { p { "Reapply these settings when a tunnel IP returns to this country and time zone during this session." } }
+                if s.automation.is_some() { p { "Automatic settings will apply again when the IP changes or Meridian restarts." } }
                 div { class:"actions",
                     Button { onclick:move |_| c.apply(change,false), "Apply changes" }
                     Button { class:"secondary", onclick:move |_| state.write().pending=None, "Cancel" }
@@ -280,11 +376,6 @@ fn system(c: Controller, s: &State) -> Element {
             }
             div { class:"line", div { strong { "Region & locale" } small { "Current · {s.settings.locale}     /     Target · {locale}" } }
                 Switch { checked:s.locale, aria_label:"Change region and locale", onchange:move |on| state.write().locale=on }
-            }
-            if s.monitoring {
-                div { class:"line", div { strong { "Apply again on VPN match" } small { "Only this country and time zone, until monitoring stops." } }
-                    Switch { checked:s.remember, aria_label:"Apply again on VPN match", onchange:move |on| state.write().remember=on }
-                }
             }
             Button { disabled:s.busy || s.selected.is_none() || !(s.zone || s.locale),
                 onclick:move |_| {

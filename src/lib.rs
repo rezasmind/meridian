@@ -2,6 +2,7 @@
 
 pub mod browser;
 pub mod network;
+pub mod preferences;
 pub mod system;
 
 use chrono_tz::Tz;

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-bundle="${1:-target/bundles/Meridian.app}"
+bundle="${1:-target/bundles/0.2.0/Meridian.app}"
 if [ -e "$bundle" ]; then
     echo "Choose a new output path to preserve $bundle." >&2
     exit 1
@@ -18,8 +18,8 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>Meridian</string>
     <key>CFBundleExecutable</key><string>Meridian</string>
     <key>CFBundleIconFile</key><string>Meridian.icns</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>

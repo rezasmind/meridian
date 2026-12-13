@@ -155,6 +155,10 @@ pub fn lookup(tunnel_only: bool) -> Result<Exit> {
     }
     let profile = profile(&data.country_code, &data.timezone.id)
         .ok_or("Unrecognized country or time zone.")?;
+    // A recognized zone alone does not establish that it belongs to this country.
+    if !crate::profiles().any(|choice| choice == profile) {
+        return Err("Country and time zone do not match. No changes made.".into());
+    }
     Ok(Exit {
         ip: data.ip,
         profile,
