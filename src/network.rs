@@ -1,0 +1,171 @@
+#[cfg(unix)]
+use crate::run;
+use crate::{Profile, Result, command, profile};
+use serde::Deserialize;
+use std::net::{IpAddr, Ipv4Addr};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Route {
+    pub interface: String,
+    pub source: Ipv4Addr,
+    pub tunnel: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub fn route() -> Option<Route> {
+    let table = run("/sbin/route", &["-n", "get", "1.1.1.1"]).ok()?;
+    let name = table
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("interface: "))?;
+    let info = run("/sbin/ifconfig", &[name]).ok()?;
+    let source = info
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("inet "))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    Some(Route {
+        interface: name.into(),
+        source,
+        tunnel: name.starts_with("utun") || name.starts_with("ppp"),
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub fn route() -> Option<Route> {
+    let ip = if std::path::Path::new("/usr/sbin/ip").exists() {
+        "/usr/sbin/ip"
+    } else {
+        "/usr/bin/ip"
+    };
+    let table = run(ip, &["-4", "route", "get", "1.1.1.1"]).ok()?;
+    let after = |key| table.split_whitespace().skip_while(|v| *v != key).nth(1);
+    let name = after("dev")?;
+    let source = after("src")?.parse().ok()?;
+    let link = run(ip, &["-d", "link", "show", "dev", name]).ok()?;
+    let tunnel = link
+        .split_whitespace()
+        .any(|t| matches!(t, "wireguard" | "tun" | "ppp" | "link/ppp"));
+    Some(Route {
+        interface: name.into(),
+        source,
+        tunnel,
+    })
+}
+
+#[cfg(windows)]
+pub fn route() -> Option<Route> {
+    let summary = crate::powershell(r"
+        $ip = Find-NetRoute -RemoteIPAddress 1.1.1.1 | Where-Object IPAddress | Select-Object -First 1
+        $nic = Get-NetAdapter -IncludeHidden -InterfaceIndex $ip.InterfaceIndex -ErrorAction SilentlyContinue
+        $vpn = ($nic.InterfaceDescription -match 'WireGuard|Wintun|OpenVPN|TAP-Windows|VPN') -or
+            ($ip.InterfaceAlias -in @(Get-VpnConnection | Where-Object ConnectionStatus -eq Connected | ForEach-Object Name))
+        $ip.IPAddress; $ip.InterfaceAlias; $vpn").ok()?;
+    let mut fields = summary.lines();
+    Some(Route {
+        source: fields.next()?.parse().ok()?,
+        interface: fields.next()?.into(),
+        tunnel: fields.next()? == "True",
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exit {
+    pub ip: IpAddr,
+    pub city: String,
+    pub profile: Profile,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub route: Route,
+}
+
+#[derive(Deserialize)]
+struct Response {
+    success: bool,
+    ip: IpAddr,
+    city: String,
+    country_code: String,
+    latitude: f64,
+    longitude: f64,
+    timezone: Zone,
+}
+#[derive(Deserialize)]
+struct Zone {
+    id: String,
+}
+
+pub fn lookup(tunnel_only: bool) -> Result<Exit> {
+    let before = route().ok_or("IPv4 route unavailable. Check network settings.")?;
+    if tunnel_only && !before.tunnel {
+        return Err("Monitoring paused until a tunnel route is detected.".into());
+    }
+    #[cfg(unix)]
+    let mut curl = command("/usr/bin/curl");
+    #[cfg(windows)]
+    let mut curl = command("curl.exe");
+
+    // Bind to the observed source. No curlrc, environment proxy, redirect or remote URL input.
+    let output = curl
+        .args([
+            "-q",
+            "--silent",
+            "--fail",
+            "--ipv4",
+            "--noproxy",
+            "*",
+            "--doh-url",
+            "https://cloudflare-dns.com/dns-query",
+            "--resolve",
+            "cloudflare-dns.com:443:1.1.1.1",
+            "--interface",
+            &before.source.to_string(),
+            "--max-time",
+            "10",
+            "--max-filesize",
+            "16384",
+            "--proto",
+            "=https",
+            "--write-out",
+            "\n%{local_ip}",
+            "https://ipwho.is/",
+        ])
+        .env_remove("CURL_CA_BUNDLE")
+        .env_remove("SSL_CERT_FILE")
+        .env_remove("SSL_CERT_DIR")
+        .output()
+        .map_err(|_| "System curl is missing.")?;
+    if !output.status.success() || output.stdout.len() > 16432 {
+        return Err(
+            "IP lookup failed. Check HTTPS, Cloudflare DNS and system curl support.".into(),
+        );
+    }
+    let raw = std::str::from_utf8(&output.stdout).map_err(|_| "Invalid lookup encoding.")?;
+    let (body, local) = raw.rsplit_once('\n').ok_or("Missing route information.")?;
+    if local != before.source.to_string() || route().as_ref() != Some(&before) {
+        return Err("Network changed during the lookup. Check again.".into());
+    }
+    let data: Response =
+        serde_json::from_str(body).map_err(|_| "Location service returned no usable result.")?;
+    if !data.success
+        || !(-90.0..=90.0).contains(&data.latitude)
+        || !(-180.0..=180.0).contains(&data.longitude)
+    {
+        return Err("Location service returned invalid coordinates.".into());
+    }
+    let profile = profile(&data.country_code, &data.timezone.id)
+        .ok_or("Unrecognized country or time zone.")?;
+    Ok(Exit {
+        ip: data.ip,
+        profile,
+        route: before,
+        latitude: data.latitude,
+        longitude: data.longitude,
+        city: data
+            .city
+            .chars()
+            .filter(|c| c.is_alphanumeric() || " -'.".contains(*c))
+            .take(48)
+            .collect(),
+    })
+}
