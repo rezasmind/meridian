@@ -4,115 +4,257 @@ import android.app.*;
 import android.content.*;
 import android.net.*;
 import android.os.*;
+import android.service.quicksettings.TileService;
 import java.util.concurrent.*;
 import org.json.JSONObject;
 
 public final class MonitorService extends Service {
-    static final String BACKGROUND = "background";
+    static final String ACTION_START = "app.meridian.mobile.START";
+    static final String ACTION_CHECK_NOW = "app.meridian.mobile.CHECK_NOW";
+    static final String ACTION_STOP = "app.meridian.mobile.STOP";
+
+    static final String K_IP = "live_ip";
+    static final String K_CITY = "live_city";
+    static final String K_COUNTRY = "live_country";
+    static final String K_ZONE = "live_zone";
+    static final String K_LOCALE = "live_locale";
+    static final String K_LAT = "live_lat";
+    static final String K_LON = "live_lon";
+    static final String K_ERROR = "live_error";
+    static final String K_MOCK_STATUS = "live_mock_status";
+    static final String K_CHECKING = "live_checking";
+    static final String K_STATE = "live_state"; // off | checking | waiting | synced
+
     private static final String CHANNEL = "network-monitor";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private ConnectivityManager cm;
     private SharedPreferences prefs;
+    private MockLocationEngine mockEngine;
     private volatile int generation;
-    private static boolean visible;
-    private static MonitorService instance;
+    private Network lastNetwork;
+    private boolean lastVpn;
 
-    static void visible(boolean value) {
-        visible = value;
-        if (instance != null) instance.schedule();
-    }
-
-    private Notification notification(String status) {
+    private Notification buildNotification(String status) {
         PendingIntent open = PendingIntent.getActivity(this, 0,
             new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1,
-            new Intent(this, MonitorService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
+            new Intent(this, MonitorService.class).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.tile).setContentTitle("Meridian · Auto-apply")
-            .setContentText(status).setContentIntent(open).setOngoing(true)
-            .setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_SECRET)
-            .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
+            .setSmallIcon(R.drawable.tile)
+            .setContentTitle("Meridian · Active")
+            .setContentText(status)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_SECRET)
+            .addAction(new Notification.Action.Builder(null, "Turn off", stop).build())
+            .build();
+    }
+
+    private void notifyStatus(String text) {
+        try {
+            startForeground(26, buildNotification(text));
+        } catch (RuntimeException ignored) {}
     }
 
     private boolean enabled() {
-        return prefs.getBoolean(MainActivity.AUTO, false) && prefs.getBoolean(BACKGROUND, false);
+        return prefs.getBoolean(MainActivity.AUTO, false);
     }
 
-    private void schedule() {
+    static void clearLive(SharedPreferences prefs) {
+        prefs.edit()
+            .remove(K_IP).remove(K_CITY).remove(K_COUNTRY).remove(K_ZONE)
+            .remove(K_LOCALE).remove(K_LAT).remove(K_LON).remove(K_ERROR)
+            .putBoolean(K_CHECKING, false)
+            .putString(K_MOCK_STATUS, "Off")
+            .putString(K_STATE, "off")
+            .apply();
+    }
+
+    private void shutdownToNormal() {
+        generation++;
+        main.removeCallbacksAndMessages(null);
+        if (mockEngine != null) mockEngine.stop();
+        MockLocationEngine.restoreSystemTimezone(this, prefs);
+        prefs.edit().putBoolean(MainActivity.AUTO, false).apply();
+        clearLive(prefs);
+        try {
+            TileService.requestListeningState(this, new ComponentName(this, MeridianTile.class));
+        } catch (RuntimeException ignored) {}
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    private void schedule(long delayMs) {
         generation++;
         main.removeCallbacksAndMessages(null);
         if (!enabled()) {
-            stopSelf();
+            shutdownToNormal();
             return;
         }
-        if (visible) {
-            startForeground(26, notification("Monitoring in the app"));
-        } else {
-            startForeground(26, notification("Checking connection…"));
-            main.postDelayed(this::lookup, 1500);
+        Network n = cm.getActiveNetwork();
+        boolean tunnel = MainActivity.vpn(cm, n);
+        lastNetwork = n;
+        lastVpn = tunnel;
+        if (!MainActivity.allowed(cm, prefs, n)) {
+            String msg = n == null ? "Offline" : "Waiting for VPN";
+            prefs.edit()
+                .remove(K_IP).remove(K_CITY).remove(K_COUNTRY).remove(K_ZONE)
+                .remove(K_LOCALE).remove(K_ERROR)
+                .putBoolean(K_CHECKING, false)
+                .putString(K_STATE, "waiting")
+                .apply();
+            notifyStatus(mockEngine.isRunning() ? msg + " · GPS lock held" : msg);
+            return;
         }
+        prefs.edit()
+            .putBoolean(K_CHECKING, true)
+            .putString(K_STATE, "checking")
+            .remove(K_ERROR)
+            .apply();
+        notifyStatus("Checking network location…");
+        main.postDelayed(this::lookup, delayMs);
     }
 
     private void lookup() {
-        Network network = cm.getActiveNetwork();
-        if (!enabled() || visible) return;
-        if (!MainActivity.allowed(cm, prefs, network)) {
-            startForeground(26, notification(network == null ? "Offline" : "Waiting for VPN"));
+        if (!enabled()) {
+            shutdownToNormal();
             return;
         }
-        int token = generation;
+        Network network = cm.getActiveNetwork();
+        if (!MainActivity.allowed(cm, prefs, network)) {
+            schedule(0);
+            return;
+        }
+        final int token = generation;
+        prefs.edit().putBoolean(K_CHECKING, true).putString(K_STATE, "checking").remove(K_ERROR).apply();
         worker.execute(() -> {
             if (token != generation || !enabled()) return;
             JSONObject result = MainActivity.fetch(cm, prefs, network, false);
             main.post(() -> {
-                if (token != generation || !enabled() || visible) return;
+                if (token != generation || !enabled()) return;
                 if (!network.equals(cm.getActiveNetwork()) || !MainActivity.allowed(cm, prefs, network)) {
-                    schedule();
+                    schedule(500);
                     return;
                 }
-                String status = result.has("error") ? "Check failed · Retrying in 3 minutes"
-                    : result.optString("zone") + " · " + result.optString("locale");
-                startForeground(26, notification(status));
-                main.postDelayed(this::lookup, 180000);
+                if (result.has("error")) {
+                    String err = result.optString("error", "Check failed");
+                    prefs.edit()
+                        .putBoolean(K_CHECKING, false)
+                        .putString(K_ERROR, err)
+                        .putString(K_STATE, prefs.contains(K_ZONE) ? "synced" : "waiting")
+                        .apply();
+                    notifyStatus(err + " · Retrying in 3 min");
+                } else {
+                    String ip = result.optString("ip", "");
+                    String city = result.optString("city", "");
+                    String country = result.optString("country", "");
+                    String zone = result.optString("zone", "");
+                    String locale = result.optString("locale", "");
+                    boolean hasCoords = result.has("latitude") && result.has("longitude");
+                    double lat = result.optDouble("latitude", 0.0);
+                    double lon = result.optDouble("longitude", 0.0);
+
+                    String mockMsg = "GPS mock off";
+                    if (prefs.getBoolean("mock", true)) {
+                        if (hasCoords) {
+                            mockMsg = mockEngine.start(lat, lon);
+                        } else {
+                            mockMsg = "No coordinates returned";
+                        }
+                    } else {
+                        mockEngine.stop();
+                    }
+
+                    if (prefs.getBoolean("zone", true)) {
+                        MockLocationEngine.applySystemTimezone(this, prefs, zone);
+                    }
+
+                    SharedPreferences.Editor ed = prefs.edit()
+                        .putBoolean(K_CHECKING, false)
+                        .remove(K_ERROR)
+                        .putString(K_IP, ip)
+                        .putString(K_CITY, city)
+                        .putString(K_COUNTRY, country)
+                        .putString(K_ZONE, zone)
+                        .putString(K_LOCALE, locale)
+                        .putString(K_MOCK_STATUS, mockMsg)
+                        .putString(K_STATE, "synced");
+                    if (hasCoords) {
+                        ed.putString(K_LAT, String.valueOf(lat)).putString(K_LON, String.valueOf(lon));
+                    } else {
+                        ed.remove(K_LAT).remove(K_LON);
+                    }
+                    ed.apply();
+
+                    String place = city.isEmpty() ? country : city + ", " + country;
+                    notifyStatus(place + " · " + zone + (mockEngine.isRunning() ? " · GPS locked" : ""));
+                }
+                main.postDelayed(this::lookup, 180000L);
             });
         });
     }
 
-    private final ConnectivityManager.NetworkCallback changes = new ConnectivityManager.NetworkCallback() {
-        @Override public void onAvailable(Network n) { schedule(); }
-        @Override public void onLost(Network n) { schedule(); }
+    private final ConnectivityManager.NetworkCallback netCallback = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network n) { onNetworkEvent(); }
+        @Override public void onLost(Network n) { onNetworkEvent(); }
+        @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities caps) { onNetworkEvent(); }
     };
-    private final SharedPreferences.OnSharedPreferenceChangeListener listener = (p, key) -> schedule();
+
+    private void onNetworkEvent() {
+        if (!enabled()) return;
+        Network n = cm.getActiveNetwork();
+        boolean tunnel = MainActivity.vpn(cm, n);
+        if (!java.util.Objects.equals(n, lastNetwork) || tunnel != lastVpn) {
+            schedule(900);
+        }
+    }
+
+    private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (p, key) -> {
+        if (MainActivity.AUTO.equals(key)) {
+            if (!enabled()) shutdownToNormal();
+            else schedule(150);
+        } else if ("vpn".equals(key) || "mock".equals(key) || "zone".equals(key) || "root_tz".equals(key)) {
+            if (enabled()) schedule(150);
+        }
+    };
 
     @Override public void onCreate() {
         super.onCreate();
-        instance = this;
         prefs = getSharedPreferences("MainActivity", MODE_PRIVATE);
         cm = getSystemService(ConnectivityManager.class);
+        mockEngine = new MockLocationEngine(this);
         getSystemService(NotificationManager.class).createNotificationChannel(
-            new NotificationChannel(CHANNEL, "Network monitoring", NotificationManager.IMPORTANCE_LOW));
-        startForeground(26, notification("Starting…"));
-        prefs.registerOnSharedPreferenceChangeListener(listener);
-        cm.registerDefaultNetworkCallback(changes, main);
+            new NotificationChannel(CHANNEL, "Meridian active protection", NotificationManager.IMPORTANCE_LOW));
+        notifyStatus("Starting Meridian…");
+        prefs.registerOnSharedPreferenceChangeListener(prefListener);
+        cm.registerDefaultNetworkCallback(netCallback, main);
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
-        if (intent != null && "stop".equals(intent.getAction())) {
-            prefs.edit().putBoolean(MainActivity.AUTO, false).apply();
+        String action = intent == null ? ACTION_START : intent.getAction();
+        if (ACTION_STOP.equals(action) || !enabled()) {
+            shutdownToNormal();
+            return START_NOT_STICKY;
         }
-        schedule();
-        return START_NOT_STICKY;
+        if (ACTION_CHECK_NOW.equals(action)) {
+            schedule(50);
+        } else {
+            schedule(120);
+        }
+        return START_STICKY;
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public void onDestroy() {
-        instance = null;
         generation++;
-        prefs.unregisterOnSharedPreferenceChangeListener(listener);
-        cm.unregisterNetworkCallback(changes);
+        if (mockEngine != null) mockEngine.stop();
+        try { prefs.unregisterOnSharedPreferenceChangeListener(prefListener); } catch (RuntimeException ignored) {}
+        try { cm.unregisterNetworkCallback(netCallback); } catch (RuntimeException ignored) {}
         main.removeCallbacksAndMessages(null);
         worker.shutdownNow();
         super.onDestroy();

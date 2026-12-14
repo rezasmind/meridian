@@ -18,8 +18,9 @@ fn validate(body: &str, release: bool) -> Option<Value> {
     let code = data["country_code"].as_str()?;
     let zone = data["timezone"]["id"].as_str()?;
     let profile = verified_profile(code, zone)?;
+    let city = data["city"].as_str().unwrap_or("");
     let mut result = json!({
-        "ip":ip.to_string(), "zone":zone, "locale":profile.locale, "country":profile.country
+        "ip":ip.to_string(), "city":city, "zone":zone, "locale":profile.locale, "country":profile.country
     });
     if let (Some(lat), Some(lon)) = (data["latitude"].as_f64(), data["longitude"].as_f64())
         && (-90.0..=90.0).contains(&lat)

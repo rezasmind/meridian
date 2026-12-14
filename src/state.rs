@@ -16,14 +16,6 @@ pub enum Page {
     Browser,
     Updates,
 }
-pub const PAGES: [(Page, &str, &str); 5] = [
-    (Page::Overview, "Overview", "layout-grid"),
-    (Page::Network, "VPN & network", "network"),
-    (Page::System, "System settings", "sliders-horizontal"),
-    (Page::Browser, "Browser privacy", "shield-check"),
-    (Page::Updates, "Updates", "refresh-cw"),
-];
-
 #[derive(Default, Clone, PartialEq)]
 pub struct State {
     pub page: Page,
@@ -44,6 +36,7 @@ pub struct State {
     pub draft: Automation,
     pub configuring: bool,
     pub syncing: bool,
+    pub restoring: bool,
     launch_pending: bool,
     launched: bool,
     browser_city: Option<(f64, f64)>,
@@ -86,6 +79,7 @@ impl State {
             && !self.review_restore
     }
 
+    #[cfg(test)]
     pub fn edit_setup(&mut self) {
         self.draft = self.automation.unwrap_or_default();
         self.message = None;
@@ -217,15 +211,17 @@ impl Controller {
                     network::route(),
                     system::read(),
                     preferences::load(),
+                    preferences::load_profile(),
                     meridian::updates::automatic(),
                     system::original(),
                 )
             })
             .await;
-            if let Ok((route, settings, saved, updates, original)) = snapshot {
+            if let Ok((route, settings, saved, profile, updates, original)) = snapshot {
                 let mut s = self.0.write();
                 s.route = route;
                 s.settings = settings;
+                s.draft = profile;
                 s.busy = false;
                 match original {
                     Ok(value) => s.original = value,
@@ -236,10 +232,15 @@ impl Controller {
                     Err(e) => s.update_status = Some(Err(e)),
                 }
                 match saved {
-                    Ok(Some(mode)) => s.activate(mode),
-                    Ok(None) => s.setup = true,
+                    Ok(Some(mode)) => {
+                        if let Mode::Automatic(a) = mode {
+                            s.draft = a;
+                        }
+                        s.activate(mode);
+                    }
+                    Ok(None) => s.activate(Mode::Manual),
                     Err(e) => {
-                        s.setup = true;
+                        s.activate(Mode::Manual);
                         s.message = Some(Err(e));
                     }
                 }
@@ -295,6 +296,73 @@ impl Controller {
         });
     }
 
+    pub fn toggle_master(mut self, on: bool) {
+        if on {
+            let mut profile = self.0.peek().draft;
+            if !profile.zone && !profile.locale {
+                profile.zone = true;
+                profile.locale = true;
+                self.0.write().draft = profile;
+            }
+            self.choose(Mode::Automatic(profile));
+            return;
+        }
+        if !self.start() {
+            return;
+        }
+        let original = self.0.peek().original.clone();
+        self.0.write().restoring = original.is_some();
+        self.0.write().syncing = original.is_some();
+        spawn(async move {
+            let saved = tokio::task::spawn_blocking(|| preferences::save(Mode::Manual))
+                .await
+                .unwrap_or_else(|_| Err("Saving preferences was interrupted.".into()));
+            if let Err(e) = saved {
+                self.finish(Err(e));
+                return;
+            }
+            {
+                let mut s = self.0.write();
+                s.activate(Mode::Manual);
+                s.busy = original.is_some();
+                s.restoring = original.is_some();
+                s.syncing = original.is_some();
+            }
+            if let Some(original) = original {
+                let result = tokio::task::spawn_blocking(move || original.restore())
+                    .await
+                    .unwrap_or_else(|_| Err("Restore interrupted. Check system settings.".into()));
+                self.reload_settings().await;
+                self.finish(result);
+            } else {
+                self.finish(Ok("Meridian is off · Back to normal.".into()));
+            }
+        });
+    }
+
+    pub fn allow_direct_now(mut self) {
+        let mut profile = self.0.peek().draft;
+        profile.vpn_only = false;
+        if !profile.zone && !profile.locale {
+            profile.zone = true;
+            profile.locale = true;
+        }
+        self.0.write().draft = profile;
+        self.choose(Mode::Automatic(profile));
+    }
+
+    pub fn update_pref(mut self, profile: Automation) {
+        let active = self.0.peek().automation.is_some();
+        self.0.write().draft = profile;
+        if active && (profile.zone || profile.locale) {
+            self.choose(Mode::Automatic(profile));
+        } else {
+            spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || preferences::save_profile(profile)).await;
+            });
+        }
+    }
+
     pub fn choose(mut self, mode: Mode) {
         if !self.start() {
             return;
@@ -308,14 +376,16 @@ impl Controller {
                 return;
             }
             let mut s = self.0.write();
+            if let Mode::Automatic(a) = mode {
+                s.draft = a;
+            }
             s.activate(mode);
             if s.automation.is_some() {
-                s.configuring = true;
                 drop(s);
                 self.check();
             } else {
                 s.message = Some(Ok(
-                    "Manual mode. Automatic checks and changes are off.".into()
+                    "Meridian is off. Automatic checks and changes are paused.".into(),
                 ));
             }
         });
@@ -396,6 +466,7 @@ impl Controller {
         s.busy = false;
         s.configuring = false;
         s.syncing = false;
+        s.restoring = false;
         s.message = Some(result);
     }
 

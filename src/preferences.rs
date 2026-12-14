@@ -89,7 +89,22 @@ pub(crate) fn read_setting<T: serde::de::DeserializeOwned>(name: &str) -> Result
         .map_err(|_| "Settings invalid. Review setup.".into())
 }
 
+pub fn load_profile() -> Automation {
+    read_setting::<Automation>("automation-prefs.json")
+        .ok()
+        .flatten()
+        .filter(|a| a.zone || a.locale)
+        .unwrap_or_default()
+}
+
+pub fn save_profile(profile: Automation) -> Result<()> {
+    write_setting("automation-prefs.json", profile)
+}
+
 pub fn save(mode: Mode) -> Result<()> {
+    if let Mode::Automatic(a) = mode {
+        let _ = save_profile(a);
+    }
     write_setting(NAME, mode)
 }
 

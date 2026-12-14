@@ -8,10 +8,13 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.*;
 import android.os.*;
 import android.provider.Settings;
+import android.service.quicksettings.TileService;
+import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.text.DateFormat;
 import java.util.*;
 import java.util.concurrent.*;
 import javax.net.ssl.HttpsURLConnection;
@@ -20,192 +23,648 @@ import org.json.JSONObject;
 public final class MainActivity extends Activity {
     static { System.loadLibrary("meridian_android"); }
     private static native String validate(String body, boolean release);
-    private static final int BG = 0xff101117, CARD = 0xff1d1e29, INK = 0xfff6f5ff,
-        MUTED = 0xffb7b8cc, LILAC = 0xffc6afff, MINT = 0xff7ee8c0;
+
+    static final String AUTO = "applyClockV1";
     private static final String API = "https://api.github.com/repos/rezasmind/meridian/releases/latest";
+    private static final int BG = 0xff090a10, CARD = 0xd6151621, INK = 0xfff6f5fc,
+        MUTED = 0xff9f9fb8, LILAC = 0xffb89eff, MINT = 0xff6cf0c6, AMBER = 0xfff0c982;
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private ConnectivityManager cm;
     private SharedPreferences prefs;
-    private LinearLayout root;
-    static final String AUTO = "applyClockV1";
-    private TextView gpsStatus;
-    private android.location.LocationManager gps;
-    private boolean testing;
-    private final SharedPreferences.OnSharedPreferenceChangeListener onToggle = (p, key) -> {
-        if (AUTO.equals(key) && this.autoApply.isChecked() != p.getBoolean(AUTO, false)) {
-            this.autoApply.setChecked(p.getBoolean(AUTO, false));
-            reset();
-            refresh();
-        }
-    };
-    private TextView route, location, address, system, release, dns, clock, scope;
-    private Switch autoApply, background;
-    private final Map<String, Switch> options = new HashMap<>();
-    private java.text.DateFormat clockFormat;
-    private boolean unsupportedZone;
-    private android.app.AlertDialog consent;
-    private Button lookup, check, download, iran;
-    private TextView iranNotice;
-    private String ip, url;
+
+    // Home stage views
+    private FrameLayout homePage;
+    private GlobeView globeView;
+    private PowerOrbView orbView;
+    private TextView routeBadge, eyebrow, headline, subline, ipChip, mockChip, tzFixChip, orbCaption, updateDot;
+    private LinearLayout activeMeta;
+    private boolean showIp;
+    private boolean pendingActivate;
+    private boolean askedNotif;
+
+    // Settings overlay views
+    private LinearLayout settingsPage;
+    private LinearLayout settingsContent;
+    private TextView sysInfo, dnsInfo, mockDetail, releaseInfo, iranNotice;
+    private Button checkBtn, downloadBtn, iranBtn;
+    private final Map<String, Switch> switches = new HashMap<>();
+    private String updateUrl;
     private String updateMessage = "Check GitHub for a newer version.";
-    private Network last;
-    private volatile int generation;
-    private boolean active, wasVpn, locating, updating;
-    private long nextLookup, nextUpdate;
+    private boolean updating, visible;
+    private long nextUpdate;
+    private android.app.AlertDialog dialog;
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
-    private GradientDrawable shape(int color, int radius) {
+
+    private GradientDrawable pill(int fill, int stroke, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(color);
-        bg.setCornerRadius(dp(radius));
+        bg.setColor(fill);
+        bg.setCornerRadius(dp(radiusDp));
+        if (stroke != 0) bg.setStroke(dp(1), stroke);
         return bg;
     }
+
+    private TextView label(ViewGroup parent, String text, int sp, int color, boolean medium) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(sp);
+        tv.setTextColor(color);
+        if (medium) tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        parent.addView(tv);
+        return tv;
+    }
+
     private LinearLayout card(String title) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(shape(CARD, 22));
-        box.setPadding(dp(18), dp(14), dp(18), dp(15));
+        box.setBackground(pill(CARD, 0x18ffffff, 20));
+        box.setPadding(dp(18), dp(15), dp(18), dp(16));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.topMargin = dp(15);
-        root.addView(box, lp);
-        text(box, title, 16, LILAC);
+        lp.topMargin = dp(14);
+        settingsContent.addView(box, lp);
+        TextView h = label(box, title, 15, LILAC, true);
+        h.setPadding(0, 0, 0, dp(6));
         return box;
     }
-    private TextView text(LinearLayout box, String value, int size, int color) {
-        TextView t = new TextView(this);
-        t.setText(value);
-        t.setTextColor(color);
-        t.setTextSize(size);
-        if (size >= 16) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        t.setPadding(0, dp(5), 0, dp(5));
-        t.setLineSpacing(dp(2), 1f);
-        box.addView(t);
-        return t;
-    }
-    private Button button(LinearLayout box, String label, boolean primary, Runnable action) {
+
+    private Button actionBtn(LinearLayout box, String title, boolean primary, Runnable onClick) {
         Button b = new Button(this);
-        b.setText(label);
+        b.setText(title);
         b.setAllCaps(false);
-        b.setTextSize(15);
-        b.setTextColor(primary ? BG : LILAC);
-        b.setMinHeight(dp(48));
+        b.setTextSize(14);
+        b.setTextColor(primary ? BG : INK);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setMinHeight(dp(46));
         b.setBackground(new android.graphics.drawable.RippleDrawable(
-            ColorStateList.valueOf(0x33ffffff), shape(primary ? LILAC : 0xff302a45, 14), null));
-        b.setOnClickListener(v -> action.run());
+            ColorStateList.valueOf(0x33ffffff),
+            pill(primary ? LILAC : 0x16ffffff, primary ? 0 : 0x22ffffff, 13), null));
+        b.setOnClickListener(v -> onClick.run());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(8);
         box.addView(b, lp);
         return b;
     }
-    private void toggle(LinearLayout box, String label, String key, boolean fallback) {
-        Switch s = new Switch(this);
-        s.setText(label);
-        s.setTextSize(15);
-        s.setTextColor(INK);
-        s.setMinHeight(dp(52));
-        s.setThumbTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked},{}},
-                new int[]{LILAC,MUTED}));
-        s.setChecked(prefs.getBoolean(key, fallback));
-        s.setSaveEnabled(false);
-        options.put(key, s);
-        if (AUTO.equals(key)) autoApply = s;
-        if (MonitorService.BACKGROUND.equals(key)) background = s;
-        s.setOnClickListener(v -> {
-            boolean on = s.isChecked();
-            if (MonitorService.BACKGROUND.equals(key) && on) {
-                s.setChecked(false);
-                consent = new android.app.AlertDialog.Builder(this)
-                    .setTitle("Keep checking while away?")
-                    .setMessage("With Auto-apply on, Meridian will check ipwho.is every 3 minutes and when networks change, even after you leave. VPN only still applies. A notification shows the network zone and locale with a Stop button. GPS simulation stays in the foreground.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Allow", (dialog, which) -> {
-                        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0) {
-                            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 26);
-                        } else enableBackground();
-                    }).show();
+
+    private Switch addSwitch(LinearLayout box, String title, String key, boolean defVal) {
+        Switch sw = new Switch(this);
+        sw.setText(title);
+        sw.setTextSize(14);
+        sw.setTextColor(INK);
+        sw.setMinHeight(dp(48));
+        sw.setThumbTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}},
+            new int[]{MINT, MUTED}));
+        sw.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}},
+            new int[]{0x666cf0c6, 0x33ffffff}));
+        sw.setChecked(prefs.getBoolean(key, defVal));
+        sw.setSaveEnabled(false);
+        switches.put(key, sw);
+        sw.setOnClickListener(v -> {
+            boolean on = sw.isChecked();
+            if ("mock".equals(key) && on && !MockLocationEngine.canMock(this)) {
+                sw.setChecked(false);
+                promptMockPermission(false);
                 return;
             }
-            if ("mock".equals(key) && on) {
-                s.setChecked(false);
-                askForMock(s);
-                return;
-            }
-            boolean allowDirect = "vpn".equals(key) && !on && autoApply.isChecked();
-            if ((AUTO.equals(key) && on) || allowDirect) {
-                s.setChecked(!on);
-                boolean vpnOnly = !allowDirect && prefs.getBoolean("vpn", true);
-                consent = new android.app.AlertDialog.Builder(this)
-                    .setTitle(allowDirect ? "Allow direct IP checks?" : "Allow automatic changes?")
-                    .setMessage("Meridian will contact ipwho.is at startup, on network changes and every 3 minutes. "
-                        + (background.isChecked() ? "Background checks are enabled. " : "Checks run while open. ")
-                        + (vpnOnly ? "It will wait for a VPN." : "This includes your direct IP when no VPN is connected.")
-                        + "\n\nSelected date, time zone and region settings apply to Meridian’s clock only. "
-                        + (prefs.getBoolean("mock", false)
-                            ? "GPS simulation will send the approximate IP location to Android’s test GPS provider."
-                            : "GPS simulation is off."))
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Allow & start", (dialog, which) -> {
-                        s.setChecked(on);
-                        setOption(key, on);
-                    })
-                    .show();
-            } else {
-                setOption(key, on);
+            prefs.edit().putBoolean(key, on).apply();
+            if ("daily".equals(key) && on) nextUpdate = 0;
+            if (prefs.getBoolean(AUTO, false)) sendService(MonitorService.ACTION_CHECK_NOW);
+            render();
+        });
+        box.addView(sw, -1, -2);
+        return sw;
+    }
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        Window win = getWindow();
+        win.setStatusBarColor(Color.TRANSPARENT);
+        win.setNavigationBarColor(Color.TRANSPARENT);
+        win.getDecorView().setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+
+        cm = getSystemService(ConnectivityManager.class);
+        prefs = getPreferences(MODE_PRIVATE);
+        if (!prefs.contains("mock")) prefs.edit().putBoolean("mock", true).apply();
+
+        FrameLayout deck = new FrameLayout(this);
+        deck.setBackgroundColor(BG);
+
+        buildHomeStage();
+        buildSettingsOverlay();
+        deck.addView(homePage, new FrameLayout.LayoutParams(-1, -1));
+        deck.addView(settingsPage, new FrameLayout.LayoutParams(-1, -1));
+        settingsPage.setVisibility(View.GONE);
+
+        deck.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = insets.getSystemWindowInsetTop();
+            int bottom = insets.getSystemWindowInsetBottom();
+            homePage.getChildAt(1).setPadding(dp(20), top + dp(14), dp(20), bottom + dp(18));
+            settingsPage.setPadding(0, top, 0, bottom);
+            return insets.consumeSystemWindowInsets();
+        });
+
+        setContentView(deck);
+        handleTileIntent(getIntent());
+    }
+
+    private void buildHomeStage() {
+        homePage = new FrameLayout(this);
+        homePage.setBackgroundColor(BG);
+
+        // Full-bleed animated 3D half-globe anchored at bottom
+        globeView = new GlobeView(this);
+        homePage.addView(globeView, new FrameLayout.LayoutParams(-1, -1));
+
+        // Foreground minimal UI overlay
+        LinearLayout ui = new LinearLayout(this);
+        ui.setOrientation(LinearLayout.VERTICAL);
+        ui.setGravity(Gravity.CENTER_HORIZONTAL);
+        homePage.addView(ui, new FrameLayout.LayoutParams(-1, -1));
+
+        // Minimal top bar
+        LinearLayout topbar = new LinearLayout(this);
+        topbar.setOrientation(LinearLayout.HORIZONTAL);
+        topbar.setGravity(Gravity.CENTER_VERTICAL);
+        ui.addView(topbar, new LinearLayout.LayoutParams(-1, -2));
+
+        ImageView mark = new ImageView(this);
+        mark.setImageDrawable(getDrawable(R.mipmap.launcher));
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(30), dp(30));
+        mlp.rightMargin = dp(9);
+        topbar.addView(mark, mlp);
+
+        TextView brand = label(topbar, "Meridian", 17, INK, true);
+        brand.setLetterSpacing(-0.02f);
+
+        routeBadge = new TextView(this);
+        routeBadge.setTextSize(11);
+        routeBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        routeBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-2, -2);
+        rlp.leftMargin = dp(10);
+        topbar.addView(routeBadge, rlp);
+
+        View spacer = new View(this);
+        topbar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        FrameLayout gearWrap = new FrameLayout(this);
+        TextView gear = new TextView(this);
+        gear.setText("⚙");
+        gear.setTextSize(19);
+        gear.setTextColor(INK);
+        gear.setGravity(Gravity.CENTER);
+        gear.setBackground(pill(0x14ffffff, 0x20ffffff, 13));
+        gear.setContentDescription("Open settings");
+        gear.setOnClickListener(v -> showSettings(true));
+        gearWrap.addView(gear, new FrameLayout.LayoutParams(dp(40), dp(40)));
+
+        updateDot = new TextView(this);
+        updateDot.setBackground(pill(MINT, 0, 5));
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP | Gravity.END);
+        dlp.topMargin = dp(6);
+        dlp.rightMargin = dp(6);
+        updateDot.setVisibility(View.GONE);
+        gearWrap.addView(updateDot, dlp);
+        topbar.addView(gearWrap, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        // Upper-center status & location hero block
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+        hlp.topMargin = dp(30);
+        ui.addView(hero, hlp);
+
+        eyebrow = new TextView(this);
+        eyebrow.setTextSize(11);
+        eyebrow.setLetterSpacing(0.11f);
+        eyebrow.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        eyebrow.setPadding(dp(13), dp(5), dp(13), dp(5));
+        hero.addView(eyebrow, new LinearLayout.LayoutParams(-2, -2));
+
+        headline = label(hero, "Meridian", 33, INK, true);
+        headline.setGravity(Gravity.CENTER);
+        headline.setSingleLine(true);
+        headline.setEllipsize(TextUtils.TruncateAt.END);
+        headline.setLetterSpacing(-0.03f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
+        tlp.topMargin = dp(12);
+        headline.setLayoutParams(tlp);
+
+        subline = label(hero, "", 13, MUTED, false);
+        subline.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, -2);
+        slp.topMargin = dp(6);
+        subline.setLayoutParams(slp);
+        subline.setOnClickListener(v -> {
+            if (prefs.getBoolean(AUTO, false) && prefs.getBoolean("vpn", true) && !vpn(cm, cm.getActiveNetwork())) {
+                prefs.edit().putBoolean("vpn", false).apply();
+                Switch vpnSw = switches.get("vpn");
+                if (vpnSw != null) vpnSw.setChecked(false);
+                sendService(MonitorService.ACTION_CHECK_NOW);
+                render();
             }
         });
-        box.addView(s, -1, -2);
-    }
-    private void setOption(String key, boolean on) {
-        prefs.edit().putBoolean(key, on).apply();
-        if (!"daily".equals(key) && !MonitorService.BACKGROUND.equals(key)) reset();
-        if (AUTO.equals(key) || MonitorService.BACKGROUND.equals(key)) syncService();
-        if ("daily".equals(key) && on) nextUpdate = 0;
-        refresh();
-    }
 
-    private void enableBackground() {
-        background.setChecked(true);
-        setOption(MonitorService.BACKGROUND, true);
-    }
+        activeMeta = new LinearLayout(this);
+        activeMeta.setOrientation(LinearLayout.VERTICAL);
+        activeMeta.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams amlp = new LinearLayout.LayoutParams(-1, -2);
+        amlp.topMargin = dp(10);
+        hero.addView(activeMeta, amlp);
 
-    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
-        super.onRequestPermissionsResult(code, permissions, grants);
-        if (code == 26 && grants.length > 0 && grants[0] == 0) enableBackground();
-    }
+        ipChip = new TextView(this);
+        ipChip.setTextSize(12);
+        ipChip.setTypeface(Typeface.MONOSPACE);
+        ipChip.setTextColor(0xffdbd9f2);
+        ipChip.setPadding(dp(12), dp(6), dp(12), dp(6));
+        ipChip.setBackground(pill(0xaa161826, 0x22ffffff, 99));
+        ipChip.setOnClickListener(v -> {
+            showIp = !showIp;
+            render();
+        });
+        activeMeta.addView(ipChip, new LinearLayout.LayoutParams(-2, -2));
 
-    private void syncService() {
-        Intent service = new Intent(this, MonitorService.class);
-        if (active && autoApply.isChecked() && background.isChecked()) {
-            try {
-                if (!getSystemService(android.app.NotificationManager.class).areNotificationsEnabled())
-                    throw new SecurityException();
-                startForegroundService(service);
-                return;
-            } catch (IllegalStateException | SecurityException e) {
-                background.setChecked(false);
-                prefs.edit().putBoolean(MonitorService.BACKGROUND, false).apply();
-                Toast.makeText(this, "Background checks unavailable. Check notification access.", Toast.LENGTH_LONG).show();
+        mockChip = new TextView(this);
+        mockChip.setTextSize(11);
+        mockChip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        mockChip.setPadding(dp(11), dp(4), dp(11), dp(4));
+        LinearLayout.LayoutParams mclp = new LinearLayout.LayoutParams(-2, -2);
+        mclp.topMargin = dp(7);
+        mockChip.setOnClickListener(v -> {
+            if (!MockLocationEngine.isLocationEnabled(this)) {
+                openIntent(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+            } else if (!MockLocationEngine.canMock(this)) {
+                promptMockPermission(false);
             }
-        }
-        stopService(service);
+        });
+        activeMeta.addView(mockChip, mclp);
+
+        tzFixChip = new TextView(this);
+        tzFixChip.setTextSize(11);
+        tzFixChip.setTextColor(LILAC);
+        tzFixChip.setPadding(dp(11), dp(4), dp(11), dp(4));
+        tzFixChip.setBackground(pill(0x22b89eff, 0x44b89eff, 99));
+        LinearLayout.LayoutParams tzlp = new LinearLayout.LayoutParams(-2, -2);
+        tzlp.topMargin = dp(6);
+        tzFixChip.setOnClickListener(v -> {
+            String targetTz = prefs.getString(MonitorService.K_ZONE, "");
+            if (!targetTz.isEmpty()) {
+                ClipboardManager clip = getSystemService(ClipboardManager.class);
+                if (clip != null) clip.setPrimaryClip(ClipData.newPlainText("Time zone", targetTz));
+                Toast.makeText(this, "Copied " + targetTz + " · Select in Date & time", Toast.LENGTH_LONG).show();
+            }
+            openIntent(new Intent(Settings.ACTION_DATE_SETTINGS));
+        });
+        activeMeta.addView(tzFixChip, tzlp);
+
+        // Single centerpiece Power Toggle Orb hovering cleanly over the rising half-globe
+        orbView = new PowerOrbView(this);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(dp(178), dp(178));
+        olp.topMargin = dp(20);
+        ui.addView(orbView, olp);
+        orbView.setOnClickListener(v -> onMasterToggle());
+
+        orbCaption = label(ui, "OFF · Tap to sync to IP", 13, 0xffc6c4dc, true);
+        orbCaption.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+        clp.topMargin = dp(2);
+        orbCaption.setLayoutParams(clp);
     }
 
-    private void restoreDefaults() {
-        consent = new android.app.AlertDialog.Builder(this)
-            .setTitle("Return to normal?")
-            .setMessage("Stop automatic checks and GPS simulation, clear the IP result and reset Meridian’s switches. Phone settings changed by hand stay unchanged.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Reset Meridian", (dialog, which) -> {
-                prefs.edit().clear().apply();
-                options.forEach((key, view) -> view.setChecked("vpn".equals(key) || "zone".equals(key) || "region".equals(key)));
-                updateMessage = "Check GitHub for a newer version.";
-                url = null;
-                download.setVisibility(View.GONE);
-                syncService();
-                reset();
-                refresh();
-            }).show();
+    private void buildSettingsOverlay() {
+        settingsPage = new LinearLayout(this);
+        settingsPage.setOrientation(LinearLayout.VERTICAL);
+        settingsPage.setBackgroundColor(BG);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(16), dp(12), dp(16), dp(12));
+        header.setBackgroundColor(0xcc0d0e17);
+        settingsPage.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView back = new TextView(this);
+        back.setText("← Globe");
+        back.setTextSize(14);
+        back.setTextColor(INK);
+        back.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        back.setPadding(dp(14), dp(8), dp(14), dp(8));
+        back.setBackground(pill(0x14ffffff, 0x22ffffff, 12));
+        back.setOnClickListener(v -> showSettings(false));
+        header.addView(back, new LinearLayout.LayoutParams(-2, -2));
+
+        TextView title = label(header, "Settings", 17, INK, true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
+        tlp.leftMargin = dp(14);
+        title.setLayoutParams(tlp);
+
+        ScrollView scroll = new ScrollView(this);
+        settingsContent = new LinearLayout(this);
+        settingsContent.setOrientation(LinearLayout.VERTICAL);
+        settingsContent.setPadding(dp(16), dp(6), dp(16), dp(28));
+        scroll.addView(settingsContent);
+        settingsPage.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        // Card 1: Protection & Automation
+        LinearLayout autoCard = card("Protection & sync");
+        addSwitch(autoCard, "VPN only", "vpn", true);
+        addSwitch(autoCard, "GPS, Network & Fused mock", "mock", true);
+        mockDetail = label(autoCard, "", 12, MUTED, false);
+        mockDetail.setPadding(0, 0, 0, dp(6));
+        addSwitch(autoCard, "Time zone & synced clock", "zone", true);
+        addSwitch(autoCard, "System clock sync (rooted devices)", "root_tz", false);
+        addSwitch(autoCard, "Regional date formats", "region", true);
+        actionBtn(autoCard, "Add Quick Settings tile", false, this::addTile);
+
+        // Card 2: Network & Direct IP (Iran)
+        LinearLayout netCard = card("Network & Iran direct IP");
+        dnsInfo = label(netCard, "", 13, MUTED, false);
+        iranNotice = label(netCard, "Check direct IP via api.ipmyp.ir without Cloudflare DNS. Display only.", 12, MUTED, false);
+        iranNotice.setPadding(0, dp(6), 0, 0);
+        iranBtn = actionBtn(netCard, "Check via IPMYP · Iran", false, this::checkIran);
+        actionBtn(netCard, "VPN settings", false, () -> openIntent(new Intent(Settings.ACTION_VPN_SETTINGS)));
+        actionBtn(netCard, "Network & Private DNS", false, () -> openIntent(new Intent(Settings.ACTION_WIRELESS_SETTINGS)));
+
+        // Card 3: Android system controls
+        LinearLayout devCard = card("Device controls");
+        sysInfo = label(devCard, "", 13, INK, false);
+        label(devCard, "Select Meridian in Developer options so GPS, Network and Fused providers lock cleanly in the background.", 12, MUTED, false)
+            .setPadding(0, dp(4), 0, dp(4));
+        actionBtn(devCard, "Developer options (Mock app)", false, () -> openIntent(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)));
+        actionBtn(devCard, "Date & time", false, () -> openIntent(new Intent(Settings.ACTION_DATE_SETTINGS)));
+        actionBtn(devCard, "Language & region", false, () -> openIntent(new Intent(Settings.ACTION_LOCALE_SETTINGS)));
+        actionBtn(devCard, "Location services", false, () -> openIntent(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
+
+        // Card 4: App Updates
+        LinearLayout updCard = card("App updates");
+        releaseInfo = label(updCard, updateMessage, 14, INK, false);
+        addSwitch(updCard, "Daily update checks", "daily", false);
+        checkBtn = actionBtn(updCard, "Check for updates", false, this::checkUpdates);
+        downloadBtn = actionBtn(updCard, "Download APK", true, () -> {
+            if (updateUrl != null && allowed(cm, prefs, cm.getActiveNetwork())) {
+                openIntent(new Intent(Intent.ACTION_VIEW, Uri.parse(updateUrl)));
+            }
+        });
+        downloadBtn.setVisibility(View.GONE);
+        try {
+            String ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            label(updCard, "Meridian v" + ver + " · Releases verified on GitHub", 12, MUTED, false)
+                .setPadding(0, dp(8), 0, 0);
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
+    }
+
+    private void showSettings(boolean show) {
+        settingsPage.setVisibility(show ? View.VISIBLE : View.GONE);
+        render();
+    }
+
+    @Override public void onBackPressed() {
+        if (settingsPage.getVisibility() == View.VISIBLE) {
+            showSettings(false);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    private void onMasterToggle() {
+        boolean currentlyOn = prefs.getBoolean(AUTO, false);
+        if (currentlyOn) {
+            turnOffToNormal();
+            return;
+        }
+        if (prefs.getBoolean("mock", true) && !MockLocationEngine.canMock(this)) {
+            promptMockPermission(true);
+            return;
+        }
+        activateNow();
+    }
+
+    private void promptMockPermission(boolean activateAfter) {
+        if (dialog != null && dialog.isShowing()) dialog.dismiss();
+        pendingActivate = activateAfter;
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this)
+            .setTitle("Enable GPS protection")
+            .setMessage("To keep your real location hidden in Maps, Chrome and other apps, open Developer options → Select mock location app → Meridian, then press Back.")
+            .setPositiveButton("Developer options", (d, w) ->
+                openIntent(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)))
+            .setNegativeButton("Cancel", (d, w) -> pendingActivate = false);
+        if (activateAfter) {
+            b.setNeutralButton("Without GPS mock", (d, w) -> {
+                pendingActivate = false;
+                prefs.edit().putBoolean("mock", false).apply();
+                Switch mockSw = switches.get("mock");
+                if (mockSw != null) mockSw.setChecked(false);
+                activateNow();
+            });
+        }
+        dialog = b.show();
+    }
+
+    private void activateNow() {
+        pendingActivate = false;
+        if (Build.VERSION.SDK_INT >= 33 && !askedNotif
+            && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0) {
+            askedNotif = true;
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 26);
+        }
+        prefs.edit().putBoolean(AUTO, true).apply();
+        sendService(MonitorService.ACTION_START);
+        updateTile();
+        render();
+    }
+
+    private void turnOffToNormal() {
+        pendingActivate = false;
+        showIp = false;
+        prefs.edit().putBoolean(AUTO, false).apply();
+        sendService(MonitorService.ACTION_STOP);
+        MonitorService.clearLive(prefs);
+        updateTile();
+        render();
+    }
+
+    private void sendService(String action) {
+        Intent intent = new Intent(this, MonitorService.class).setAction(action);
+        try {
+            if (MonitorService.ACTION_STOP.equals(action)) {
+                startService(intent);
+            } else {
+                startForegroundService(intent);
+            }
+        } catch (IllegalStateException | SecurityException e) {
+            try { startService(intent); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    private void updateTile() {
+        try {
+            TileService.requestListeningState(this, new ComponentName(this, MeridianTile.class));
+        } catch (RuntimeException ignored) {}
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] p, int[] g) {
+        super.onRequestPermissionsResult(code, p, g);
+        if (code == 26 && prefs.getBoolean(AUTO, false)) {
+            sendService(MonitorService.ACTION_START);
+        }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleTileIntent(intent);
+    }
+
+    private void handleTileIntent(Intent intent) {
+        if (intent != null && MeridianTile.ENABLE.equals(intent.getAction())) {
+            intent.setAction(null);
+            if (!prefs.getBoolean(AUTO, false)) onMasterToggle();
+        }
+    }
+
+    private void render() {
+        if (!visible) return;
+        boolean isOn = prefs.getBoolean(AUTO, false);
+        Network n = cm.getActiveNetwork();
+        boolean tunnel = vpn(cm, n);
+        boolean eligible = allowed(cm, prefs, n);
+        String liveState = prefs.getString(MonitorService.K_STATE, "off");
+        boolean checking = prefs.getBoolean(MonitorService.K_CHECKING, false);
+
+        // Route pill
+        routeBadge.setText(n == null ? "● Offline" : tunnel ? "● VPN" : "● Direct");
+        routeBadge.setTextColor(tunnel ? MINT : MUTED);
+        routeBadge.setBackground(pill(tunnel ? 0x1a6cf0c6 : 0x10ffffff,
+            tunnel ? 0x386cf0c6 : 0x18ffffff, 99));
+
+        int globeMode = !isOn ? GlobeView.MODE_OFF
+            : checking ? GlobeView.MODE_BUSY
+            : "waiting".equals(liveState) || !eligible ? GlobeView.MODE_WAITING
+            : GlobeView.MODE_ON;
+
+        String latS = prefs.getString(MonitorService.K_LAT, null);
+        String lonS = prefs.getString(MonitorService.K_LON, null);
+        boolean hasCoords = isOn && latS != null && lonS != null;
+        double lat = 0, lon = 0;
+        if (hasCoords) {
+            try { lat = Double.parseDouble(latS); lon = Double.parseDouble(lonS); }
+            catch (NumberFormatException e) { hasCoords = false; }
+        }
+        globeView.setGlobeState(globeMode, hasCoords, lat, lon);
+        orbView.setOrbMode(globeMode);
+
+        // Eyebrow pill
+        if (!isOn) {
+            eyebrow.setText("STANDBY · NORMAL");
+            eyebrow.setTextColor(MUTED);
+            eyebrow.setBackground(pill(0x10ffffff, 0x1affffff, 99));
+        } else if (checking) {
+            eyebrow.setText("SCANNING NETWORK");
+            eyebrow.setTextColor(LILAC);
+            eyebrow.setBackground(pill(0x22b89eff, 0x48b89eff, 99));
+        } else if (globeMode == GlobeView.MODE_WAITING) {
+            eyebrow.setText("WAITING FOR VPN");
+            eyebrow.setTextColor(AMBER);
+            eyebrow.setBackground(pill(0x1cf0c982, 0x44f0c982, 99));
+        } else {
+            eyebrow.setText("PROTECTED · SYNCED");
+            eyebrow.setTextColor(MINT);
+            eyebrow.setBackground(pill(0x1a6cf0c6, 0x446cf0c6, 99));
+        }
+
+        String city = prefs.getString(MonitorService.K_CITY, "");
+        String country = prefs.getString(MonitorService.K_COUNTRY, "");
+        String zone = prefs.getString(MonitorService.K_ZONE, "");
+        String localeTag = prefs.getString(MonitorService.K_LOCALE, "");
+        String ip = prefs.getString(MonitorService.K_IP, "");
+        String err = prefs.getString(MonitorService.K_ERROR, null);
+        String mockStatus = prefs.getString(MonitorService.K_MOCK_STATUS, "");
+
+        if (!isOn) {
+            headline.setText("Meridian");
+            subline.setText(TimeZone.getDefault().getID() + "  ·  " + Locale.getDefault().toLanguageTag());
+            subline.setTextColor(MUTED);
+            activeMeta.setVisibility(View.GONE);
+            orbCaption.setText("OFF · Tap to sync to IP");
+        } else if (globeMode == GlobeView.MODE_WAITING) {
+            headline.setText(n == null ? "No connection" : "Connect your VPN");
+            subline.setText(n == null ? "Waiting for network…" : "Tap here to check direct IP instead");
+            subline.setTextColor(LILAC);
+            activeMeta.setVisibility(View.GONE);
+            orbCaption.setText("ON · Waiting for tunnel");
+        } else if (country.isEmpty()) {
+            headline.setText(err != null ? "Check failed" : "Locating exit…");
+            subline.setText(err != null ? err : "Verifying IP, timezone & coordinates");
+            subline.setTextColor(err != null ? 0xffffa6b0 : MUTED);
+            activeMeta.setVisibility(View.GONE);
+            orbCaption.setText("Checking…");
+        } else {
+            String place = city.isEmpty() ? country : city + ", " + country;
+            headline.setText(place);
+
+            // Live synced clock in target timezone & regional format
+            String clockText = zone + "  ·  " + localeTag;
+            boolean zoneOn = prefs.getBoolean("zone", true);
+            boolean regionOn = prefs.getBoolean("region", true);
+            if (zoneOn || regionOn) {
+                Locale loc = regionOn ? Locale.forLanguageTag(localeTag) : Locale.getDefault();
+                TimeZone tz = zoneOn ? TimeZone.getTimeZone(zone) : TimeZone.getDefault();
+                DateFormat df = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, loc);
+                df.setTimeZone(tz);
+                clockText = df.format(new Date()) + "  ·  " + zone;
+            }
+            subline.setText(clockText);
+            subline.setTextColor(0xffd7d6ee);
+
+            activeMeta.setVisibility(View.VISIBLE);
+            ipChip.setText(showIp ? ip + "  ·  Hide" : "•••.•••.•••.•••  ·  Reveal IP");
+
+            boolean mockOk = mockStatus.contains("locked");
+            mockChip.setText(mockStatus.isEmpty() ? "GPS mock ready" : (mockOk ? "● " : "○ ") + mockStatus);
+            mockChip.setTextColor(mockOk ? MINT : AMBER);
+            mockChip.setBackground(pill(mockOk ? 0x186cf0c6 : 0x18f0c982,
+                mockOk ? 0x386cf0c6 : 0x38f0c982, 99));
+
+            // Honest Android system timezone status
+            boolean sysMatches = TimeZone.getDefault().getID().equals(zone);
+            if (zoneOn && !zone.isEmpty() && !sysMatches) {
+                tzFixChip.setText("Match device clock → " + zone);
+                tzFixChip.setVisibility(View.VISIBLE);
+            } else {
+                tzFixChip.setVisibility(View.GONE);
+            }
+
+            orbCaption.setText(checking ? "Syncing…" : "ON · Tap to return to normal");
+        }
+
+        // Settings details
+        sysInfo.setText("Device clock: " + TimeZone.getDefault().getID() + "  ·  " + Locale.getDefault().toLanguageTag());
+        mockDetail.setText(!MockLocationEngine.isLocationEnabled(this)
+            ? "Android Location is off — enable it to allow GPS simulation."
+            : !MockLocationEngine.canMock(this)
+                ? "Not authorized — select Meridian in Developer options."
+                : "Authorized — locks GPS, Network & Fused providers continuously.");
+        LinkProperties lp = n == null ? null : cm.getLinkProperties(n);
+        dnsInfo.setText(lp == null ? "Private DNS status unavailable"
+            : lp.isPrivateDnsActive() ? "Private DNS active" : "Private DNS not active on this network");
+        int iranVis = (n != null && !tunnel) ? View.VISIBLE : View.GONE;
+        iranBtn.setVisibility(iranVis);
+        iranNotice.setVisibility(iranVis);
+        checkBtn.setEnabled(eligible && !updating);
+        checkBtn.setAlpha(checkBtn.isEnabled() ? 1f : 0.5f);
+        releaseInfo.setText(updateMessage);
+        updateDot.setVisibility(updateUrl == null ? View.GONE : View.VISIBLE);
+        downloadBtn.setVisibility(updateUrl == null ? View.GONE : View.VISIBLE);
+
+        // Daily update check
+        long now = SystemClock.elapsedRealtime();
+        if (eligible && prefs.getBoolean("daily", false) && !updating && now >= nextUpdate) {
+            checkUpdates();
+        }
     }
 
     private void addTile() {
@@ -225,350 +684,69 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean canMock() {
-        android.app.AppOpsManager ops = getSystemService(android.app.AppOpsManager.class);
-        return ops.checkOpNoThrow(android.app.AppOpsManager.OPSTR_MOCK_LOCATION,
-            android.os.Process.myUid(), getPackageName()) == android.app.AppOpsManager.MODE_ALLOWED;
-    }
-
-    private void askForMock(Switch s) {
-        boolean allowed = canMock();
-        consent = new android.app.AlertDialog.Builder(this)
-            .setTitle(allowed ? "Simulate GPS while open?" : "Select Meridian as your mock location app")
-            .setMessage(allowed
-                ? "With Auto-apply on, apps using Android GPS may receive simulated coordinates near your IP location. Other location sources can differ. This stops when you leave Meridian or turn it off."
-                : "In Developer options, choose Select mock location app → Meridian. Return here and switch on GPS simulation to confirm.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton(allowed ? "Allow simulation" : "Developer options", (dialog, which) -> {
-                if (allowed && canMock()) {
-                    s.setChecked(true);
-                    setOption("mock", true);
-                } else open(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
-            }).show();
-    }
-
-    private void stopMock() {
-        if (testing) {
-            try {
-                gps.removeTestProvider(android.location.LocationManager.GPS_PROVIDER);
-                testing = false;
-            } catch (SecurityException | IllegalArgumentException e) {
-                gpsStatus.setText("Check the mock location selection in Developer options.");
-                return;
-            }
-        }
-        gpsStatus.setText(prefs.getBoolean("mock", false) ? "GPS simulation paused" : "Uses Android’s mock location setting.");
-    }
-
-    private void applyMock(JSONObject result) {
-        if (!prefs.getBoolean("mock", false)) return;
-        if (!canMock() || !result.has("latitude") || !gps.isLocationEnabled()) {
-            stopMock();
-            gpsStatus.setText(!canMock() ? "Select Meridian in Developer options."
-                : !gps.isLocationEnabled() ? "Turn on Location services to simulate GPS." : "No verified coordinates.");
-            return;
-        }
-        String provider = android.location.LocationManager.GPS_PROVIDER;
-        try {
-            if (!testing) {
-                gps.addTestProvider(provider, false, true, false, false, false, false, false,
-                    android.location.Criteria.POWER_LOW, android.location.Criteria.ACCURACY_FINE);
-                testing = true;
-                gps.setTestProviderEnabled(provider, true);
-            }
-            android.location.Location point = new android.location.Location(provider);
-            point.setLatitude(result.optDouble("latitude"));
-            point.setLongitude(result.optDouble("longitude"));
-            point.setAccuracy(25000);
-            point.setTime(System.currentTimeMillis());
-            point.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
-            gps.setTestProviderLocation(provider, point);
-            gpsStatus.setText("Simulated GPS · Approximate IP location");
-        } catch (SecurityException | IllegalArgumentException e) {
-            stopMock();
-            gpsStatus.setText("Android could not start GPS simulation.");
-        }
-    }
-
-    private void showClock() {
-        if (clockFormat == null) {
-            clock.setVisibility(View.GONE);
-            return;
-        }
-        clock.setText(clockFormat.format(new Date()));
-        clock.setVisibility(View.VISIBLE);
-    }
-
-    private void open(Intent intent) {
-        try { startActivity(intent); }
-        catch (ActivityNotFoundException | SecurityException e) {
-            Toast.makeText(this, "No app can open this on this device.", Toast.LENGTH_LONG).show();
-        }
-    }
-
-    @Override public void onCreate(Bundle saved) {
-        super.onCreate(saved);
-        cm = getSystemService(ConnectivityManager.class);
-        prefs = getPreferences(MODE_PRIVATE);
-        gps = getSystemService(android.location.LocationManager.class);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
-        scroll.setOnApplyWindowInsetsListener((v, i) -> {
-            v.setPadding(i.getSystemWindowInsetLeft(), i.getSystemWindowInsetTop(),
-                i.getSystemWindowInsetRight(), i.getSystemWindowInsetBottom());
-            return i.consumeSystemWindowInsets();
-        });
-        root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(14), dp(18), dp(30));
-        scroll.addView(root);
-        TextView title = text(root, "Meridian", 27, INK);
-        title.setCompoundDrawablePadding(dp(10));
-        android.graphics.drawable.Drawable mark = getDrawable(R.mipmap.launcher);
-        mark.setBounds(0, 0, dp(52), dp(52));
-        title.setCompoundDrawables(mark, null, null, null);
-        title.setGravity(Gravity.CENTER_VERTICAL);
-        button(root, "Add to Quick Settings", false, this::addTile);
-        LinearLayout automation = card("Automation");
-        toggle(automation, "Auto-apply", AUTO, false);
-        clock = text(automation, "", 21, MINT);
-        clock.setVisibility(View.GONE);
-        scope = text(automation, "", 14, MUTED);
-        toggle(automation, "Local date & time zone", "zone", true);
-        toggle(automation, "Regional formats", "region", true);
-        text(automation, "Date and region apply to Meridian’s clock.", 13, MUTED);
-        toggle(automation, "Simulate GPS", "mock", false);
-        gpsStatus = text(automation, "", 13, MUTED);
-        stopMock();
-        toggle(automation, "VPN only", "vpn", true);
-        toggle(automation, "Keep checking in background", MonitorService.BACKGROUND, false);
-        button(automation, "Return to normal", false, this::restoreDefaults);
-        LinearLayout network = card("Network location");
-        route = text(network, "", 14, MINT);
-        location = text(network, "IP not checked", 23, INK);
-        location.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        address = text(network, "", 15, MUTED);
-        address.setMinHeight(dp(48));
-        address.setGravity(Gravity.CENTER_VERTICAL);
-        address.setOnClickListener(v -> address.setText(address.getText().equals(ip)
-            ? "Show public IP" : ip));
-        address.setVisibility(View.GONE);
-        text(network, "IP checks use ipwho.is via Android’s active network.", 13, MUTED);
-        lookup = button(network, "Check public IP", true, () -> request(false));
-        iranNotice = text(network, "One direct check shares your IP with api.ipmyp.ir using network DNS. No settings change.", 13, MUTED);
-        iran = button(network, "Check via IPMYP · Iran", false, this::checkIran);
-        button(network, "VPN settings", false, () -> open(new Intent(Settings.ACTION_VPN_SETTINGS)));
-
-        LinearLayout settings = card("Device settings");
-        system = text(settings, "", 15, INK);
-        text(settings, "Compare with the IP result above. Android requires you to make changes in Settings.", 13, MUTED);
-        button(settings, "Date & time", false, () -> open(new Intent(Settings.ACTION_DATE_SETTINGS)));
-        button(settings, "Language & region", false, () -> open(new Intent(Settings.ACTION_LOCALE_SETTINGS)));
-        button(settings, "Location services", false, () -> open(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
-        dns = text(settings, "", 14, MUTED);
-        button(settings, "Network & Private DNS", false, () -> open(new Intent(Settings.ACTION_WIRELESS_SETTINGS)));
-
-        LinearLayout updates = card("App updates");
-        release = text(updates, "Check GitHub for a newer version.", 15, INK);
-        release.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        toggle(updates, "Daily checks while open", "daily", false);
-        check = button(updates, "Check for updates", false, () -> request(true));
-        download = button(updates, "Download", true, () -> {
-            if (url != null && allowed(cm.getActiveNetwork())) open(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        });
-        download.setVisibility(View.GONE);
-        try {
-            text(updates, "Meridian v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName
-                + "  ·  Downloads open in your browser.", 13, MUTED);
-        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
-        setContentView(scroll);
-        handleTile(getIntent());
-    }
-
-    @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        handleTile(intent);
-    }
-
-    private void handleTile(Intent intent) {
-        if (MeridianTile.ENABLE.equals(intent.getAction())) {
-            intent.setAction(null);
-            if (!prefs.getBoolean(AUTO, false) && (consent == null || !consent.isShowing())) {
-                autoApply.performClick();
-            }
-        }
-    }
-
-    private static boolean vpn(ConnectivityManager cm, Network n) {
-        NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
-        return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
-    }
-    private boolean allowed(Network n) {
-        return allowed(cm, prefs, n);
-    }
-    static boolean allowed(ConnectivityManager cm, SharedPreferences prefs, Network n) {
-        return n != null && (!prefs.getBoolean("vpn", true) || vpn(cm, n));
-    }
-    private void reset() {
-        generation++;
-        iran.setEnabled(true);
-        stopMock();
-        locating = updating = false;
-        nextLookup = 0;
-        clockFormat = null;
-        unsupportedZone = false;
-        showClock();
-        ip = null;
-        address.setVisibility(View.GONE);
-        location.setText("IP not checked");
-        release.setText(updateMessage);
-    }
-    private void refresh() {
-        if (!active) return;
+    private void checkUpdates() {
         Network n = cm.getActiveNetwork();
-        boolean tunnel = vpn(cm, n);
-        if (!testing) gpsStatus.setText(!gps.isLocationEnabled() ? "Device location is off"
-            : !canMock() ? "Mock location not authorized"
-            : "Mock location allowed · Simulation off");
-        if (!Objects.equals(last, n) || tunnel != wasVpn) {
-            last = n;
-            wasVpn = tunnel;
-            reset();
-        }
-        boolean ok = allowed(n);
-        showClock();
-        scope.setText(!autoApply.isChecked() ? "Off · Check manually or allow Meridian to follow your IP."
-            : !ok ? "Paused · Waiting for an eligible network."
-            : !prefs.getBoolean("zone", true) && !prefs.getBoolean("region", true)
-                ? "IP checks on · Clock off"
-            : unsupportedZone ? "This time zone isn’t available on this Android version."
-            : clockFormat == null ? "On · Waiting for a verified IP location."
-            : "Applied in Meridian · Updates every 3 minutes.");
-        route.setText(n == null ? "Offline" : tunnel ? "VPN connected" : ok ? "Direct connection" : "Waiting for VPN");
-        route.setTextColor(tunnel ? MINT : MUTED);
-        system.setText(TimeZone.getDefault().getID() + "  ·  " + Locale.getDefault().toLanguageTag());
-        LinkProperties lp = n == null ? null : cm.getLinkProperties(n);
-        dns.setText(lp == null ? "Private DNS status unavailable" :
-            lp.isPrivateDnsActive() ? "Private DNS active" : "Private DNS not active on this network");
-        iran.setVisibility(n != null && !tunnel ? View.VISIBLE : View.GONE);
-        iranNotice.setVisibility(iran.getVisibility());
-        lookup.setEnabled(ok && !locating);
-        check.setEnabled(ok && !updating);
-        download.setEnabled(ok);
-        lookup.setAlpha(lookup.isEnabled() ? 1f : .52f);
-        check.setAlpha(check.isEnabled() ? 1f : .52f);
-        if (!ok) {
-            location.setText(n == null ? "No network" : "Connect a VPN or turn off VPN only");
-            release.setText(n == null ? "Offline" : "Waiting for VPN");
-            return;
-        }
-        long now = SystemClock.elapsedRealtime();
-        if (autoApply.isChecked() && !locating && now >= nextLookup) request(false);
-        if (prefs.getBoolean("daily", false) && !updating && now >= nextUpdate) request(true);
-    }
-
-    private void request(boolean update) {
-        Network n = cm.getActiveNetwork();
-        if (!allowed(n) || !Objects.equals(n, last) || (update ? updating : locating)) return;
-        int token = generation;
-        if (update) {
-            updating = true;
-            check.setEnabled(false);
-            release.setText("Checking GitHub…");
-        } else {
-            locating = true;
-            lookup.setEnabled(false);
-            address.setVisibility(View.GONE);
-            ip = null;
-            location.setText("Checking IP…");
-        }
+        if (!allowed(cm, prefs, n) || updating) return;
+        updating = true;
+        updateMessage = "Checking GitHub…";
+        render();
         worker.execute(() -> {
-            if (generation != token) return;
-            JSONObject response = fetch(cm, prefs, n, update);
-            String error = response.optString("error", null);
-            JSONObject result = error == null ? response : null;
+            JSONObject res = fetch(cm, prefs, n, true);
             main.post(() -> {
-                if (!active || generation != token) return;
-                if (!n.equals(cm.getActiveNetwork()) || !allowed(n)) {
-                    reset();
-                    refresh();
-                    return;
-                }
+                updating = false;
+                String err = res.optString("error", null);
                 long now = SystemClock.elapsedRealtime();
-                if (update) {
-                    updating = false;
-                    nextUpdate = now + (result == null ? 3600000L : 86400000L);
-                    url = result == null ? null : result.optString("url", null);
-                    updateMessage = result == null ? error :
-                        url == null ? "You’re up to date." : "Available: " + result.optString("tag");
-                    release.setText(updateMessage);
-                    download.setVisibility(url == null ? View.GONE : View.VISIBLE);
-                    download.setText(result != null && result.optBoolean("apk") ? "Download APK" : "View release");
+                nextUpdate = now + (err != null ? 3600000L : 86400000L);
+                if (err != null) {
+                    updateUrl = null;
+                    updateMessage = err;
                 } else {
-                    locating = false;
-                    nextLookup = now + 180000;
-                    unsupportedZone = false;
-                    if (result == null) {
-                        stopMock();
-                        clockFormat = null;
-                        location.setText(error);
-                    } else {
-                        if (autoApply.isChecked()) applyMock(result);
-                        boolean zoneOn = prefs.getBoolean("zone", true);
-                        boolean regionOn = prefs.getBoolean("region", true);
-                        if (autoApply.isChecked() && (zoneOn || regionOn)) {
-                            Locale locale = regionOn ? Locale.forLanguageTag(result.optString("locale"))
-                                : Locale.getDefault();
-                            TimeZone zone = zoneOn ? TimeZone.getTimeZone(result.optString("zone"))
-                                : TimeZone.getDefault();
-                            if (!zoneOn || zone.getID().equals(result.optString("zone"))) {
-                                clockFormat = java.text.DateFormat.getDateTimeInstance(
-                                    java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, locale);
-                                clockFormat.setTimeZone(zone);
-                            } else {
-                                clockFormat = null;
-                                unsupportedZone = true;
-                            }
-                        }
-                        ip = result.optString("ip");
-                        location.setText(result.optString("country") + "\n" + result.optString("zone")
-                            + "  ·  " + result.optString("locale"));
-                        address.setText("Show public IP");
-                        address.setVisibility(View.VISIBLE);
-                    }
+                    updateUrl = res.optString("url", null);
+                    updateMessage = updateUrl == null ? "You’re up to date."
+                        : "Available: " + res.optString("tag");
+                    downloadBtn.setText(res.optBoolean("apk") ? "Download APK" : "View release");
                 }
-                refresh();
+                render();
             });
         });
-    }
-
-    private static JSONObject failure(String message) {
-        return new JSONObject(Collections.singletonMap("error", message));
     }
 
     private void checkIran() {
         Network n = cm.getActiveNetwork();
-        if (n == null || !n.equals(last) || vpn(cm, n)) {
-            refresh();
-            return;
-        }
-        int token = generation;
-        iran.setEnabled(false);
+        if (n == null || vpn(cm, n)) { render(); return; }
+        iranBtn.setEnabled(false);
         worker.execute(() -> {
-            if (generation != token) return;
             JSONObject result = fetch(cm, prefs, n, false, true);
             main.post(() -> {
-                if (!active || generation != token) return;
-                iran.setEnabled(true);
-                if (!n.equals(cm.getActiveNetwork()) || vpn(cm, n)) {
-                    refresh();
-                    return;
-                }
-                new android.app.AlertDialog.Builder(this).setTitle("Direct IP · IPMYP")
+                if (!visible) return;
+                iranBtn.setEnabled(true);
+                new android.app.AlertDialog.Builder(this)
+                    .setTitle("Direct IP · IPMYP")
                     .setMessage(result.optString("ip", result.optString("error")))
-                    .setPositiveButton("Close", null).show();
+                    .setPositiveButton("Close", null)
+                    .show();
             });
         });
+    }
+
+    private void openIntent(Intent intent) {
+        try { startActivity(intent); }
+        catch (ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, "Unable to open this settings screen.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    static boolean vpn(ConnectivityManager cm, Network n) {
+        NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
+        return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+    }
+
+    static boolean allowed(ConnectivityManager cm, SharedPreferences prefs, Network n) {
+        return n != null && (!prefs.getBoolean("vpn", true) || vpn(cm, n));
+    }
+
+    private static JSONObject failure(String message) {
+        return new JSONObject(Collections.singletonMap("error", message));
     }
 
     static JSONObject fetch(ConnectivityManager cm, SharedPreferences prefs, Network network, boolean update) {
@@ -578,8 +756,11 @@ public final class MainActivity extends Activity {
     private static JSONObject fetch(ConnectivityManager cm, SharedPreferences prefs, Network network, boolean update, boolean domestic) {
         HttpsURLConnection c = null;
         try {
-            if (!network.equals(cm.getActiveNetwork()) || (domestic ? vpn(cm, network) : !allowed(cm, prefs, network))) return failure("Network changed. Try again.");
-            c = (HttpsURLConnection)network.openConnection(new java.net.URL(domestic ? "https://api.ipmyp.ir/" : update ? API : "https://ipwho.is/"));
+            if (!network.equals(cm.getActiveNetwork()) || (domestic ? vpn(cm, network) : !allowed(cm, prefs, network))) {
+                return failure("Network changed. Try again.");
+            }
+            c = (HttpsURLConnection) network.openConnection(new java.net.URL(
+                domestic ? "https://api.ipmyp.ir/" : update ? API : "https://ipwho.is/"));
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(8000);
             c.setReadTimeout(8000);
@@ -590,7 +771,9 @@ public final class MainActivity extends Activity {
             try (InputStream in = c.getInputStream(); ByteArrayOutputStream data = new ByteArrayOutputStream()) {
                 byte[] buf = new byte[4096];
                 for (int count; (count = in.read(buf)) != -1;) {
-                    if (data.size() + count > (domestic ? 64 : update ? 262144 : 16384)) return failure("Response too large.");
+                    if (data.size() + count > (domestic ? 64 : update ? 262144 : 16384)) {
+                        return failure("Response too large.");
+                    }
                     data.write(buf, 0, count);
                 }
                 String body = new String(data.toByteArray(), StandardCharsets.UTF_8);
@@ -598,7 +781,8 @@ public final class MainActivity extends Activity {
                     String ip = body.trim();
                     int family = ip.contains(":") ? android.system.OsConstants.AF_INET6 : android.system.OsConstants.AF_INET;
                     java.net.InetAddress parsed = android.system.Os.inet_pton(family, ip);
-                    return parsed == null ? failure("Invalid IPMYP response.") : new JSONObject().put("ip", parsed.getHostAddress());
+                    return parsed == null ? failure("Invalid IPMYP response.")
+                        : new JSONObject().put("ip", parsed.getHostAddress());
                 }
                 String json = validate(body, update);
                 return json == null ? failure("Could not verify the result. Try later.") : new JSONObject(json);
@@ -612,39 +796,57 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private final Runnable tick = new Runnable() {
-        public void run() {
-            if (!active) return;
-            refresh();
-            main.postDelayed(this, 15000);
+    private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (p, key) -> main.post(this::render);
+
+    private final ConnectivityManager.NetworkCallback netCallback = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network n) { main.post(MainActivity.this::render); }
+        @Override public void onLost(Network n) { main.post(MainActivity.this::render); }
+        @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities caps) { main.post(MainActivity.this::render); }
+    };
+
+    private final Runnable uiClock = new Runnable() {
+        @Override public void run() {
+            if (!visible) return;
+            render();
+            main.postDelayed(this, 10000L);
         }
     };
-    private final ConnectivityManager.NetworkCallback changes = new ConnectivityManager.NetworkCallback() {
-        @Override public void onAvailable(Network n) { refresh(); }
-        @Override public void onLost(Network n) { refresh(); }
-        @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities caps) { refresh(); }
-    };
+
     @Override protected void onStart() {
         super.onStart();
-        autoApply.setChecked(prefs.getBoolean(AUTO, false));
-        prefs.registerOnSharedPreferenceChangeListener(onToggle);
-        active = true;
-        MonitorService.visible(true);
-        syncService();
-        cm.registerDefaultNetworkCallback(changes, main);
-        tick.run();
+        visible = true;
+        globeView.setAnimating(true);
+        orbView.setAnimating(true);
+        prefs.registerOnSharedPreferenceChangeListener(prefListener);
+        cm.registerDefaultNetworkCallback(netCallback, main);
+        // If user just returned from Developer Options after enabling Meridian as mock app, auto-complete!
+        if (pendingActivate && MockLocationEngine.canMock(this)) {
+            prefs.edit().putBoolean("mock", true).apply();
+            Switch mockSw = switches.get("mock");
+            if (mockSw != null) mockSw.setChecked(true);
+            activateNow();
+            return;
+        }
+        // If already ON, ensure MonitorService is running & synced
+        if (prefs.getBoolean(AUTO, false)) {
+            sendService(MonitorService.ACTION_START);
+        }
+        uiClock.run();
     }
+
     @Override protected void onStop() {
-        active = false;
-        MonitorService.visible(false);
-        prefs.unregisterOnSharedPreferenceChangeListener(onToggle);
-        cm.unregisterNetworkCallback(changes);
-        main.removeCallbacks(tick);
-        reset();
+        visible = false;
+        // CRITICAL: Only pause UI animations; NEVER stop MonitorService or MockLocationEngine here!
+        globeView.setAnimating(false);
+        orbView.setAnimating(false);
+        prefs.unregisterOnSharedPreferenceChangeListener(prefListener);
+        cm.unregisterNetworkCallback(netCallback);
+        main.removeCallbacks(uiClock);
         super.onStop();
     }
+
     @Override protected void onDestroy() {
-        if (consent != null) consent.dismiss();
+        if (dialog != null) dialog.dismiss();
         worker.shutdownNow();
         super.onDestroy();
     }

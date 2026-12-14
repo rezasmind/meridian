@@ -17,7 +17,12 @@ public final class MeridianTile extends TileService {
         if (tile == null) return;
         boolean on = prefs().getBoolean(MainActivity.AUTO, false);
         tile.setState(on ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
-        if (Build.VERSION.SDK_INT >= 29) tile.setSubtitle(on ? "Auto-apply on" : "Auto-apply off");
+        if (Build.VERSION.SDK_INT >= 29) {
+            String city = prefs().getString(MonitorService.K_CITY, "");
+            String country = prefs().getString(MonitorService.K_COUNTRY, "");
+            String sub = !on ? "Off · Normal" : !city.isEmpty() ? city : !country.isEmpty() ? country : "Active";
+            tile.setSubtitle(sub);
+        }
         tile.updateTile();
     }
 
@@ -29,6 +34,8 @@ public final class MeridianTile extends TileService {
     private void toggle() {
         if (prefs().getBoolean(MainActivity.AUTO, false)) {
             prefs().edit().putBoolean(MainActivity.AUTO, false).apply();
+            Intent stop = new Intent(this, MonitorService.class).setAction(MonitorService.ACTION_STOP);
+            try { startService(stop); } catch (RuntimeException ignored) {}
             onStartListening();
             return;
         }

@@ -1,5 +1,19 @@
 # Meridian changelog
 
+## 0.3.0 · Living half-globe, one-toggle restore & Android GPS lock fix
+
+### macOS, Windows, Linux and Android
+
+- **Unified 3D half-globe interface:** Replaced the cluttered multi-card home screen with a full-bleed dark obsidian stage featuring a large, continuously rotating 3D dotted-matrix Earth anchored at the bottom (only the top half visible) with smooth multi-layered atmospheric glow, drifting starfield, orbiting spark, and a live pulsing target beacon locked to your exit city.
+- **Single glowing ON/OFF Power Orb:** Tap **ON** to automatically check your IP and apply your time zone, locale/region and privacy settings. Tap **OFF** to stop monitoring and automatically restore your original settings cleanly back to normal.
+- **Tucked Settings drawer:** System controls, VPN & Network (including IPMYP direct IP check for Iran), Private Firefox sessions, Quick Settings tile setup, and GitHub Updates remain one tap away in the top-right Settings button.
+
+### Android fixes
+
+- **Fixed real location exposure during GPS mock:** Previously, Meridian only pushed a single 25 km-accuracy fix to `GPS_PROVIDER` once every 3 minutes and tore down the mock provider in `MainActivity.onStop()` the moment you switched to another app. Meridian now runs a persistent foreground `MockLocationEngine` that continuously injects high-precision (`3.2m`) updates every second across `GPS`, `Network`, and `Fused` providers — keeping your real location hidden while using Maps, Chrome, or other apps — and cleanly removes all test providers when toggled OFF.
+- **Fixed mock-location permission resume flow:** Returning from Developer options after selecting Meridian as your mock location app now automatically completes activation instead of leaving GPS simulation turned off.
+- **Improved Android time zone handling:** Supports automatic `AlarmManager.setTimeZone` when privileged, adds an opt-in **System clock sync (rooted devices)** switch (`cmd time_zone_detector`) that restores auto time zone on OFF, and surfaces a one-tap **Match device clock** pill (with target zone copied) on unrooted devices where Android reserves `SET_TIME_ZONE` for system apps.
+
 ## 0.2.6 · User requests
 
 ### macOS, Windows, Linux and Android
