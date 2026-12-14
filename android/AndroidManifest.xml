@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application android:label="Meridian" android:icon="@mipmap/launcher" android:roundIcon="@mipmap/launcher"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="false">
@@ -16,10 +19,23 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <service android:name=".MonitorService" android:exported="false" android:foregroundServiceType="specialUse">
+        <service android:name=".MonitorService" android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started VPN route monitoring and continuous mock location provider with ongoing status and stop control"/>
         </service>
+        <receiver android:name=".ReviveReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="app.meridian.mobile.REVIVE"/>
+            </intent-filter>
+        </receiver>
+        <provider android:name=".ApkProvider"
+            android:authorities="app.meridian.mobile.apk"
+            android:exported="false"
+            android:grantUriPermissions="true"/>
         <service android:name=".MeridianTile" android:label="Meridian"
             android:icon="@drawable/tile" android:exported="true"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">

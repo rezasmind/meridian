@@ -13,26 +13,32 @@
 
 **One toggle. Everywhere.** Switch Meridian **ON** and it detects your VPN IP, moves your time zone and regional formats to match, and keeps your identity aligned across servers. Switch it **OFF** and Meridian restores your original settings cleanly back to normal.
 
-[Changes in 0.3.0](CHANGELOG.md) · Living 3D half-globe interface, one-toggle ON/OFF with automatic restore, and continuous background GPS + Network + Fused mock protection on Android.
+[Changes in 0.3.1](CHANGELOG.md) · Passwordless macOS toggling, 1-click SHA-256 verified in-app updates (Desktop & Android), and persistent Android background survival after swiping away.
 
 ## Showcase
 
 <p align="center">
-  <img src="assets/meridian-showcase.png" width="100%" alt="Meridian v0.3.0 on macOS and Android side by side — animated 3D half-globe rising from the bottom with a single glowing ON/OFF toggle orb.">
+  <img src="assets/meridian-showcase.png" width="100%" alt="Meridian on macOS and Android side by side — animated 3D half-globe rising from the bottom with a single glowing ON/OFF toggle orb.">
 </p>
 
-## Download v0.3.0
+### What's new in v0.3.1 · Passwordless macOS, In-App Updates & Persistent Android Background
+
+<p align="center">
+  <img src="assets/meridian-v031-features.png" width="100%" alt="Meridian v0.3.1: macOS passwordless time zone helper, 1-click SHA-256 verified in-app updates, and Android unrestricted background survival.">
+</p>
+
+## Download v0.3.1
 
 | Platform | Architecture | Package |
 | --- | --- | --- |
-| **macOS** | Apple silicon | [Meridian.app · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.3.0/Meridian-macos-arm64.zip) |
-| **Windows** | Intel and AMD x64 | [meridian.exe · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.3.0/Meridian-windows-x64.zip) |
-| **Linux** | ARM64 · systemd | [Meridian · tar.gz](https://github.com/rezasmind/meridian/releases/download/v0.3.0/Meridian-linux-arm64.tar.gz) |
-| **Android** | Android 9+ · ARM64 and x86-64 | [Meridian · APK](https://github.com/rezasmind/meridian/releases/download/v0.3.0/Meridian-android.apk) |
+| **macOS** | Apple silicon | [Meridian.app · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.3.1/Meridian-macos-arm64.zip) |
+| **Windows** | Intel and AMD x64 | [meridian.exe · ZIP](https://github.com/rezasmind/meridian/releases/download/v0.3.1/Meridian-windows-x64.zip) |
+| **Linux** | ARM64 · systemd | [Meridian · tar.gz](https://github.com/rezasmind/meridian/releases/download/v0.3.1/Meridian-linux-arm64.tar.gz) |
+| **Android** | Android 9+ · ARM64 and x86-64 | [Meridian · APK](https://github.com/rezasmind/meridian/releases/download/v0.3.1/Meridian-android.apk) |
 
-[SHA-256 checksums](https://github.com/rezasmind/meridian/releases/download/v0.3.0/SHA256SUMS) · [Source archive](https://github.com/rezasmind/meridian/releases/download/v0.3.0/Meridian-source.zip) · [All releases](https://github.com/rezasmind/meridian/releases)
+[SHA-256 checksums](https://github.com/rezasmind/meridian/releases/download/v0.3.1/SHA256SUMS) · [Source archive](https://github.com/rezasmind/meridian/releases/download/v0.3.1/Meridian-source.zip) · [All releases](https://github.com/rezasmind/meridian/releases)
 
-**Android APK:** Debug-signed for sideloading and testing. All desktop and Android builds include an optional GitHub update checker in **Settings → Updates**.
+**Built-in In-App Updates:** Future versions update right inside Meridian with automatic SHA-256 verification — no browser download or manual reinstall required. **Android APK** is debug-signed for sideloading.
 
 <details>
 <summary><strong>Install and verify your download</strong></summary>
@@ -81,7 +87,8 @@ Build Android locally with JDK 17, Android SDK 35, build-tools 35.0.0 and NDK 27
 
 - **Minimal network surface:** Desktop lookups bind to the observed local IPv4 source via system `curl` with Cloudflare DNS-over-HTTPS (`ipwho.is`), bypassing environment proxies. **Check via IPMYP** is manual-only on direct connections and never alters automation settings.
 - **Private Firefox sessions (Desktop):** **Settings → Browser** launches an isolated temporary Firefox profile with strict Cloudflare DoH, WebRTC disabled, and optional VPN city coordinates. Close Firefox before quitting Meridian for cleanup.
-- **System permissions:** macOS uses `systemsetup` (disable **General → Date & Time → Set time zone automatically** to avoid resets). Linux uses `systemd` polkit authorization. Windows uses `tzutil` and PowerShell culture/GeoId APIs. Original settings are backed up locally in your per-user configuration folder.
+- **System permissions & macOS passwordless toggle:** macOS uses `systemsetup` (disable **General → Date & Time → Set time zone automatically** to avoid resets). Enable **Settings → System → Passwordless time zone switching** once to install a root-owned scoped helper (`/Library/PrivilegedHelperTools/app.meridian.timezone`) validated via `visudo` so toggling ON/OFF never asks for your password again — and toggle it off anytime to remove it cleanly. Linux uses `systemd` polkit authorization. Windows uses `tzutil` and PowerShell culture/GeoId APIs. Original settings are backed up locally in your per-user configuration folder.
+- **Persistent Android background:** Android runs a `stopWithTask="false"` foreground service with swipe-away revival, boot recovery, and immediate mock-lock restoration on restart. Enable **Settings → Stay active when closed → Allow unrestricted background** so OEM battery managers never terminate Meridian when you swipe it out of Recents.
 - **Low memory & battery:** Both the Desktop HTML5 Canvas globe and Android hardware-accelerated `GlobeView` pause rendering automatically when hidden or backgrounded.
 
 ## Requirements and builds
@@ -102,6 +109,7 @@ cargo build --locked --release
 
 | Version | Highlights |
 | --- | --- |
+| [v0.3.1](https://github.com/rezasmind/meridian/releases/tag/v0.3.1) | macOS passwordless time zone helper, 1-click SHA-256 in-app updates (Desktop & Android), and Android swipe-away background survival |
 | [v0.3.0](https://github.com/rezasmind/meridian/releases/tag/v0.3.0) | Living 3D half-globe UI with single ON/OFF toggle & auto-restore, Android GPS/Network/Fused background lock and timezone fixes |
 | [v0.2.6](https://github.com/rezasmind/meridian/releases/tag/v0.2.6) | Tray and menu bar, restore, IPMYP direct checks and Android background monitoring |
 | [v0.2.5](https://github.com/rezasmind/meridian/releases/tag/v0.2.5) | Android adaptive icon, Quick Settings tile, consent-based clock and optional GPS simulation |

@@ -70,7 +70,28 @@ button:disabled { cursor: default; opacity: .58 }
     pointer-events: none;
 }
 .window-grip ~ .stage .topbar { padding-top: 12px; padding-left: 84px }
-.brand-pill, .icon-glass { pointer-events: auto }
+.brand-pill, .top-actions, .icon-glass, .update-pill { pointer-events: auto }
+.top-actions { display: flex; align-items: center; gap: 10px }
+.update-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 13px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mint);
+    background: rgba(108, 240, 198, .12);
+    border: 1px solid rgba(108, 240, 198, .32);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 0 22px rgba(108, 240, 198, .18);
+}
+.update-pill:hover {
+    background: rgba(108, 240, 198, .20);
+    border-color: rgba(108, 240, 198, .55);
+}
+.pill-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 8px var(--mint) }
 .brand-pill {
     display: flex;
     align-items: center;

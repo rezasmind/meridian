@@ -212,20 +212,124 @@ impl Changes {
     }
 }
 
-fn set_timezone(zone: &str) -> Result<()> {
-    #[cfg(target_os = "macos")]
+#[cfg(target_os = "macos")]
+const TZ_HELPER: &str = "/Library/PrivilegedHelperTools/app.meridian.timezone";
+
+#[cfg(target_os = "macos")]
+const TZ_HELPER_SCRIPT: &str = "#!/bin/sh
+set -eu
+[ \"$#\" -eq 1 ] || exit 2
+zone=\"$1\"
+case \"$zone\" in
+  *..*|/*|*[!A-Za-z0-9/_+-]*) exit 2 ;;
+esac
+[ -f \"/var/db/timezone/zoneinfo/$zone\" ] || [ -f \"/usr/share/zoneinfo/$zone\" ] || exit 2
+exec /usr/sbin/systemsetup -settimezone \"$zone\"
+";
+
+#[cfg(target_os = "macos")]
+fn valid_username(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !name.starts_with('-')
+}
+
+#[cfg(target_os = "macos")]
+pub fn passwordless_enabled() -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Ok(meta) = std::fs::symlink_metadata(TZ_HELPER) else {
+        return false;
+    };
+    if !meta.is_file() || meta.uid() != 0 || (meta.permissions().mode() & 0o022 != 0) {
+        return false;
+    }
+    crate::command("/usr/bin/sudo")
+        .args(["-n", "-l", TZ_HELPER])
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+#[cfg(target_os = "macos")]
+pub fn install_passwordless() -> Result<String> {
+    use std::io::Write;
+    let user = run("/usr/bin/id", &["-un"])?;
+    if !valid_username(&user) {
+        return Err("Could not verify your macOS username.".into());
+    }
+    let mut helper = tempfile::NamedTempFile::new().map_err(|_| "Cannot stage timezone helper.")?;
+    helper
+        .write_all(TZ_HELPER_SCRIPT.as_bytes())
+        .and_then(|_| helper.as_file().sync_all())
+        .map_err(|_| "Cannot write timezone helper.")?;
+
+    let mut rule = tempfile::NamedTempFile::new().map_err(|_| "Cannot stage sudoers rule.")?;
+    let line = format!("{user} ALL=(root) NOPASSWD: {TZ_HELPER}\n");
+    rule.write_all(line.as_bytes())
+        .and_then(|_| rule.as_file().sync_all())
+        .map_err(|_| "Cannot write sudoers rule.")?;
+
+    let helper_path = helper.path().to_str().ok_or("Invalid temp path.")?;
+    let rule_path = rule.path().to_str().ok_or("Invalid temp path.")?;
+
     run(
         "/usr/bin/osascript",
         &[
             "-e",
             "on run argv",
             "-e",
-            r#"do shell script "/usr/sbin/systemsetup -settimezone " & quoted form of (item 1 of argv) with administrator privileges with prompt ("Meridian needs permission to set the system time zone to " & (item 1 of argv) & ".")"#,
+            r#"set h to quoted form of (item 1 of argv)
+set r to quoted form of (item 2 of argv)
+set cmd to "/usr/sbin/visudo -cf " & r & " && /bin/mkdir -p /Library/PrivilegedHelperTools /etc/sudoers.d && /usr/bin/install -o root -g wheel -m 755 " & h & " /Library/PrivilegedHelperTools/app.meridian.timezone && /usr/bin/install -o root -g wheel -m 440 " & r & " /etc/sudoers.d/meridian-timezone"
+do shell script cmd with administrator privileges with prompt "Meridian needs one-time administrator approval to install its scoped time zone helper so toggling ON/OFF won’t ask for your password again.""#,
             "-e",
             "end run",
-            zone,
+            helper_path,
+            rule_path,
         ],
     )?;
+
+    if !passwordless_enabled() {
+        return Err("Helper installed, but sudo verification failed. Try again.".into());
+    }
+    Ok("Passwordless time zone switching enabled. No more password prompts on toggle.".into())
+}
+
+#[cfg(target_os = "macos")]
+pub fn remove_passwordless() -> Result<String> {
+    run(
+        "/usr/bin/osascript",
+        &[
+            "-e",
+            r#"do shell script "/bin/rm -f /etc/sudoers.d/meridian-timezone /Library/PrivilegedHelperTools/app.meridian.timezone" with administrator privileges with prompt "Meridian needs administrator approval to remove the passwordless time zone helper.""#,
+        ],
+    )?;
+    if passwordless_enabled() {
+        return Err("Could not confirm helper removal.".into());
+    }
+    Ok("Passwordless helper removed. macOS will prompt on time zone changes.".into())
+}
+
+fn set_timezone(zone: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        if !passwordless_enabled() || run("/usr/bin/sudo", &["-n", TZ_HELPER, zone]).is_err() {
+            run(
+                "/usr/bin/osascript",
+                &[
+                    "-e",
+                    "on run argv",
+                    "-e",
+                    r#"do shell script "/usr/sbin/systemsetup -settimezone " & quoted form of (item 1 of argv) with administrator privileges with prompt ("Meridian needs permission to set the system time zone to " & (item 1 of argv) & ".")"#,
+                    "-e",
+                    "end run",
+                    zone,
+                ],
+            )?;
+        }
+    }
     #[cfg(target_os = "linux")]
     run(
         "/usr/bin/busctl",

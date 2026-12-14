@@ -25,6 +25,8 @@ public final class MonitorService extends Service {
     static final String K_CHECKING = "live_checking";
     static final String K_STATE = "live_state"; // off | checking | waiting | synced
 
+    static volatile boolean running;
+
     private static final String CHANNEL = "network-monitor";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -32,6 +34,7 @@ public final class MonitorService extends Service {
     private SharedPreferences prefs;
     private MockLocationEngine mockEngine;
     private volatile int generation;
+    private boolean userStopped;
     private Network lastNetwork;
     private boolean lastVpn;
 
@@ -74,9 +77,50 @@ public final class MonitorService extends Service {
             .apply();
     }
 
+    private void scheduleRevival(long delayMs) {
+        if (!enabled() || userStopped) return;
+        try {
+            AlarmManager am = getSystemService(AlarmManager.class);
+            if (am == null) return;
+            PendingIntent pi = PendingIntent.getBroadcast(
+                this, 31,
+                new Intent(this, ReviveReceiver.class).setAction(ReviveReceiver.ACTION_REVIVE),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pi);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private void cancelRevival() {
+        try {
+            AlarmManager am = getSystemService(AlarmManager.class);
+            if (am == null) return;
+            PendingIntent pi = PendingIntent.getBroadcast(
+                this, 31,
+                new Intent(this, ReviveReceiver.class).setAction(ReviveReceiver.ACTION_REVIVE),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_NO_CREATE);
+            if (pi != null) am.cancel(pi);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private void restoreSavedMockLock() {
+        if (!enabled() || !prefs.getBoolean("mock", true)) return;
+        String latS = prefs.getString(K_LAT, null);
+        String lonS = prefs.getString(K_LON, null);
+        if (latS == null || lonS == null) return;
+        try {
+            double lat = Double.parseDouble(latS);
+            double lon = Double.parseDouble(lonS);
+            String msg = mockEngine.start(lat, lon);
+            prefs.edit().putString(K_MOCK_STATUS, msg).apply();
+        } catch (NumberFormatException ignored) {}
+    }
+
     private void shutdownToNormal() {
+        userStopped = true;
+        running = false;
         generation++;
         main.removeCallbacksAndMessages(null);
+        cancelRevival();
         if (mockEngine != null) mockEngine.stop();
         MockLocationEngine.restoreSystemTimezone(this, prefs);
         prefs.edit().putBoolean(MainActivity.AUTO, false).apply();
@@ -224,12 +268,18 @@ public final class MonitorService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        running = true;
+        userStopped = false;
         prefs = getSharedPreferences("MainActivity", MODE_PRIVATE);
         cm = getSystemService(ConnectivityManager.class);
         mockEngine = new MockLocationEngine(this);
         getSystemService(NotificationManager.class).createNotificationChannel(
             new NotificationChannel(CHANNEL, "Meridian active protection", NotificationManager.IMPORTANCE_LOW));
-        notifyStatus("Starting Meridian…");
+        String savedCity = prefs.getString(K_CITY, "");
+        String savedZone = prefs.getString(K_ZONE, "");
+        notifyStatus(!savedCity.isEmpty() ? savedCity + " · " + savedZone + " · Active" : "Starting Meridian…");
+        // Immediately restore last verified mock lock before network lookup completes
+        restoreSavedMockLock();
         prefs.registerOnSharedPreferenceChangeListener(prefListener);
         cm.registerDefaultNetworkCallback(netCallback, main);
     }
@@ -240,6 +290,9 @@ public final class MonitorService extends Service {
             shutdownToNormal();
             return START_NOT_STICKY;
         }
+        userStopped = false;
+        running = true;
+        cancelRevival();
         if (ACTION_CHECK_NOW.equals(action)) {
             schedule(50);
         } else {
@@ -248,15 +301,31 @@ public final class MonitorService extends Service {
         return START_STICKY;
     }
 
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        // Keep Meridian active when the user swipes the app away from Recents!
+        if (enabled() && !userStopped) {
+            String city = prefs.getString(K_CITY, "");
+            String zone = prefs.getString(K_ZONE, "");
+            notifyStatus(!city.isEmpty()
+                ? city + " · " + zone + (mockEngine.isRunning() ? " · GPS locked" : "")
+                : "Running in background");
+            scheduleRevival(1200L);
+        }
+        super.onTaskRemoved(rootIntent);
+    }
+
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public void onDestroy() {
+        running = false;
         generation++;
-        if (mockEngine != null) mockEngine.stop();
+        boolean keepAlive = enabled() && !userStopped;
+        if (mockEngine != null && !keepAlive) mockEngine.stop();
         try { prefs.unregisterOnSharedPreferenceChangeListener(prefListener); } catch (RuntimeException ignored) {}
         try { cm.unregisterNetworkCallback(netCallback); } catch (RuntimeException ignored) {}
         main.removeCallbacksAndMessages(null);
         worker.shutdownNow();
+        if (keepAlive) scheduleRevival(1000L);
         super.onDestroy();
     }
 }

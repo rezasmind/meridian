@@ -25,6 +25,8 @@ pub struct State {
     pub review_restore: bool,
     pub auto_updates: bool,
     pub checking_updates: bool,
+    pub installing_update: bool,
+    pub passwordless_tz: bool,
     pub update: Option<meridian::updates::Update>,
     pub update_status: Option<Result<String>>,
     next_update_check: Option<Instant>,
@@ -204,9 +206,66 @@ impl Controller {
         }
     }
 
+    pub fn install_update(mut self) {
+        let (update, vpn_only) = {
+            let mut s = self.0.write();
+            if s.installing_update {
+                return;
+            }
+            let Some(update) = s.update.clone() else {
+                return;
+            };
+            s.installing_update = true;
+            s.update_status = Some(Ok("Downloading & verifying SHA-256…".into()));
+            (update, s.automation.is_some_and(|a| a.vpn_only))
+        };
+        spawn(async move {
+            let result = tokio::task::spawn_blocking(move || update.install(vpn_only))
+                .await
+                .unwrap_or_else(|_| Err("In-app update interrupted.".into()));
+            match result {
+                Ok(msg) => {
+                    self.0.write().update_status = Some(Ok(msg));
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    let mut s = self.0.write();
+                    s.installing_update = false;
+                    s.update_status = Some(Err(e));
+                }
+            }
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_passwordless(mut self, enable: bool) {
+        if !self.start() {
+            return;
+        }
+        spawn(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                let outcome = if enable {
+                    system::install_passwordless()
+                } else {
+                    system::remove_passwordless()
+                };
+                (outcome, system::passwordless_enabled())
+            })
+            .await
+            .unwrap_or_else(|_| (Err("Helper setup interrupted.".into()), false));
+            self.0.write().passwordless_tz = result.1;
+            self.finish(result.0);
+        });
+    }
+
     pub fn init(mut self) {
         spawn(async move {
             let snapshot = tokio::task::spawn_blocking(|| {
+                #[cfg(target_os = "macos")]
+                let pwless = system::passwordless_enabled();
+                #[cfg(not(target_os = "macos"))]
+                let pwless = false;
                 (
                     network::route(),
                     system::read(),
@@ -214,14 +273,16 @@ impl Controller {
                     preferences::load_profile(),
                     meridian::updates::automatic(),
                     system::original(),
+                    pwless,
                 )
             })
             .await;
-            if let Ok((route, settings, saved, profile, updates, original)) = snapshot {
+            if let Ok((route, settings, saved, profile, updates, original, pwless)) = snapshot {
                 let mut s = self.0.write();
                 s.route = route;
                 s.settings = settings;
                 s.draft = profile;
+                s.passwordless_tz = pwless;
                 s.busy = false;
                 match original {
                     Ok(value) => s.original = value,

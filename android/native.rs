@@ -6,7 +6,13 @@ use serde_json::{Value, json};
 fn validate(body: &str, release: bool) -> Option<Value> {
     if release {
         return Some(match updates::available(body).ok()? {
-            Some(u) => json!({"tag":u.tag(), "url":u.url(true), "apk":u.package().is_some()}),
+            Some(u) => json!({
+                "tag": u.tag(),
+                "url": u.url(true),
+                "checksums": u.checksums_url(),
+                "apk": u.package().is_some(),
+                "canInstall": u.can_install()
+            }),
             None => json!({}),
         });
     }

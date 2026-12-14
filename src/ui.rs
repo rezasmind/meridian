@@ -192,15 +192,26 @@ fn globe_home(c: Controller, s: &State, progress: &'static str) -> Element {
                         "{route_label}"
                     }
                 }
-                button {
-                    r#type: "button",
-                    class: "icon-glass",
-                    aria_label: "Open settings",
-                    title: "Settings",
-                    onclick: move |_| state.write().visit(Page::System),
-                    Icon { name: "sliders-horizontal" }
-                    if s.update.is_some() {
-                        span { class: "dot-ping", aria_label: "Update available" }
+                div { class: "top-actions",
+                    if let Some(u) = &s.update {
+                        button {
+                            r#type: "button",
+                            class: "update-pill",
+                            onclick: move |_| state.write().visit(Page::Updates),
+                            span { class: "pill-dot" }
+                            "Update {u.tag()}"
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "icon-glass",
+                        aria_label: "Open settings",
+                        title: "Settings",
+                        onclick: move |_| state.write().visit(Page::System),
+                        Icon { name: "sliders-horizontal" }
+                        if s.update.is_some() {
+                            span { class: "dot-ping", aria_label: "Update available" }
+                        }
                     }
                 }
             }
@@ -460,18 +471,29 @@ fn updates(c: Controller, s: &State) -> Element {
             if let Some(update) = &s.update {
                 div { class: "line",
                     div {
-                        strong { "{update.tag()}" }
-                        if let Some(file) = update.package() { small { "{file}" } }
-                        else { small { "No matching package. Review the available builds on GitHub." } }
+                        strong { "Meridian {update.tag()}" }
+                        if s.installing_update {
+                            small { "Downloading, verifying SHA-256 and preparing restart…" }
+                        } else if let Some(file) = update.package() {
+                            small { "{file} · Verified automatically with SHA-256" }
+                        } else {
+                            small { "No matching package. Review the available builds on GitHub." }
+                        }
                     }
-                    if update.package().is_some() {
+                    if update.can_install() {
+                        Button {
+                            disabled: s.installing_update || s.busy || waiting,
+                            onclick: move |_| c.install_update(),
+                            if s.installing_update { "Updating…" } else { "Update & restart" }
+                        }
+                    } else if update.package().is_some() {
                         Button { disabled: s.busy || waiting, onclick: move |_| c.open_update(true), "Download" }
                     }
                 }
-                Button { class: "plain link", disabled: s.busy || waiting, onclick: move |_| c.open_update(false),
+                Button { class: "plain link", disabled: s.installing_update || s.busy || waiting, onclick: move |_| c.open_update(false),
                     "Release notes & checksums" Icon { name: "arrow-up-right" }
                 }
-                p { class: "fine", "Verify the checksum, quit Meridian, then replace the app with the extracted build." }
+                p { class: "fine", "In-app updates download over HTTPS, verify the SHA-256 digest against SHA256SUMS, swap the app atomically and relaunch automatically." }
             }
         }
         section { class: "card",
@@ -577,6 +599,7 @@ fn system(c: Controller, s: &State) -> Element {
                 }
             }
         }
+        {passwordless_card(c, s)}
         section { class: "card",
             div { class: "line",
                 div { strong { "Original settings" } small { "Turning Meridian off automatically restores saved values. You can also inspect them here." } }
@@ -637,6 +660,44 @@ fn system(c: Controller, s: &State) -> Element {
             {simulation(c, s)}
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn passwordless_card(c: Controller, s: &State) -> Element {
+    let status = if s.passwordless_tz {
+        "Active · Toggling ON/OFF updates your time zone with no password prompt."
+    } else {
+        "One-time setup installs a scoped root helper for systemsetup only, eliminating repeated password prompts."
+    };
+    rsx! {
+        section { class: "card",
+            div { class: "card-title",
+                h3 { "No password on toggle" }
+                if s.passwordless_tz {
+                    Badge { class: "mint", i {} "Enabled" }
+                } else {
+                    Badge { class: "neutral", "macOS helper" }
+                }
+            }
+            div { class: "line",
+                div {
+                    strong { "Passwordless time zone switching" }
+                    small { "{status}" }
+                }
+                Switch {
+                    checked: s.passwordless_tz,
+                    disabled: s.busy,
+                    aria_label: "Passwordless time zone switching",
+                    onchange: move |on| c.set_passwordless(on),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn passwordless_card(_: Controller, _: &State) -> Element {
+    rsx! {}
 }
 
 #[cfg(target_os = "macos")]

@@ -1,5 +1,21 @@
 # Meridian changelog
 
+## 0.3.1 · Community requests: no password prompts on macOS, built-in in-app updates & persistent Android background
+
+### macOS
+
+- **“Can we stop macOS from asking for the admin password every time we toggle ON/OFF?”** Added **Settings → System → Passwordless time zone switching**. With one-time administrator approval, Meridian installs a tiny root-owned helper (`/Library/PrivilegedHelperTools/app.meridian.timezone`) that strictly validates IANA time zone paths and only executes `/usr/sbin/systemsetup -settimezone`, paired with a `visudo`-verified rule in `/etc/sudoers.d/meridian-timezone`. Toggling ON, switching VPN servers, and toggling OFF to restore original settings now happen instantly with zero password prompts. Turning the switch off removes both files cleanly.
+
+### macOS, Windows, Linux and Android
+
+- **“Add built-in in-app updates so we don't have to download and reinstall manually.”**
+  - **Desktop:** **Settings → Updates → Update & restart** downloads the release archive and `SHA256SUMS` over HTTPS (respecting VPN-only mode), verifies the SHA-256 digest (and macOS code signature), atomically swaps the installed app with automatic rollback on failure, and relaunches Meridian automatically. A subtle `Update vX.Y.Z` pill also appears in the top bar when a new stable release is ready.
+  - **Android:** **Settings → In-app updates → Update in app** downloads `Meridian-android.apk` with live progress, verifies its SHA-256 digest against `SHA256SUMS`, and launches Android's native update installer directly inside Meridian via a restricted read-only `ApkProvider`.
+
+### Android
+
+- **“Android deactivates when I exit/swipe the app away, even with background activity enabled.”** Configured `MonitorService` with `android:stopWithTask="false"`, `onTaskRemoved` self-revival via `AlarmManager` + `ReviveReceiver`, `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` recovery, and immediate mock-GPS lock restoration inside `onCreate()`. Added **Settings → Stay active when closed** with live unrestricted battery status and a one-tap battery optimization exemption shortcut.
+
 ## 0.3.0 · Living half-globe, one-toggle restore & Android GPS lock fix
 
 ### macOS, Windows, Linux and Android
